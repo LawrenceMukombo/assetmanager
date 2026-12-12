@@ -64,11 +64,14 @@ async function getTransporter(): Promise<SmtpTransporter | null> {
 
 export async function sendEmail(params: SendEmailParams): Promise<SendEmailResult> {
   const transporter = await getTransporter();
-  const from = process.env.SMTP_FROM ?? "NPAMS <no-reply@npams.local>";
+  const from = process.env.SMTP_FROM ?? "Asset Manager <no-reply@localhost>";
 
   if (!transporter) {
+    const isProd = process.env.NODE_ENV === "production";
     logger.warn(
-      { to: params.to, subject: params.subject, body: params.text },
+      isProd
+        ? { to: params.to, subject: params.subject }
+        : { to: params.to, subject: params.subject, body: params.text },
       "[mailer] No SMTP configured — logging email instead of sending. Set SMTP_HOST (and optionally SMTP_PORT/SMTP_USER/SMTP_PASS/SMTP_FROM) to enable real delivery.",
     );
     return { delivered: false, transport: "log" };

@@ -1233,7 +1233,8 @@ function ProvincialDashboard({ agencyId: propAgencyId }: { agencyId?: string | n
   const { applyBranding, branding } = useProvinceBranding();
   const { user } = useAuth();
   const { activeAgencyId, organization } = useOrganization();
-  const effectiveAgencyId = propAgencyId || activeAgencyId || (user?.scope_level === "agency" ? user?.agencyId : null);
+  const userScopeAgencyId = (user?.scope as { agency_id?: string | null } | undefined)?.agency_id ?? null;
+  const effectiveAgencyId = propAgencyId || activeAgencyId || (user?.scope_level === "agency" ? userScopeAgencyId : null);
   const isAgency = !!effectiveAgencyId || user?.scope_level === "agency";
   const [, setLocation] = useLocation();
 

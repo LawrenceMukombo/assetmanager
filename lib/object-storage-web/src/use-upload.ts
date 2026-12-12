@@ -61,10 +61,12 @@ export function useUpload(options: UseUploadOptions = {}) {
 
   const requestUploadUrl = useCallback(
     async (file: File): Promise<UploadResponse> => {
+      const token = typeof window !== "undefined" ? localStorage.getItem("npams_token") : null;
       const response = await fetch(`${basePath}/uploads/request-url`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
         },
         body: JSON.stringify({
           name: file.name,
@@ -85,11 +87,15 @@ export function useUpload(options: UseUploadOptions = {}) {
 
   const uploadToPresignedUrl = useCallback(
     async (file: File, uploadURL: string): Promise<void> => {
+      const token = typeof window !== "undefined" ? localStorage.getItem("npams_token") : null;
+      const isLocalUpload = uploadURL.startsWith("/api/");
       const response = await fetch(uploadURL, {
         method: "PUT",
         body: file,
         headers: {
           "Content-Type": file.type || "application/octet-stream",
+          "x-file-name": file.name,
+          ...(isLocalUpload && token ? { Authorization: `Bearer ${token}` } : {}),
         },
       });
 

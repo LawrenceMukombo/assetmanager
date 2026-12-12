@@ -172,7 +172,7 @@ export default function Login() {
                     <FormItem>
                       <FormLabel>Email address</FormLabel>
                       <FormControl>
-                        <Input placeholder="name@ica.gov.pg" autoComplete="username" {...field} />
+                        <Input placeholder="name@organization.com" autoComplete="username" {...field} />
                       </FormControl>
                       <FormMessage />
                     </FormItem>
@@ -217,18 +217,19 @@ export default function Login() {
             </div>
           </div>
 
-          <div className="px-8 py-3 border-t bg-muted/30 flex items-center justify-between">
+          <div className="px-8 py-3 border-t bg-muted/30 flex items-center justify-between gap-2">
             <div className="flex gap-1" aria-hidden>
-              <span className="block w-3 h-3 rounded-full" style={{ background: "#000000" }} />
-              <span className="block w-3 h-3 rounded-full" style={{ background: "#FCD116" }} />
-              <span className="block w-3 h-3 rounded-full" style={{ background: "#CE1126" }} />
+              <span className="block w-3 h-3 rounded-full" style={{ background: organization.primaryColor || "#0F4C81" }} />
+              <span className="block w-3 h-3 rounded-full" style={{ background: organization.accentColor || "#3B82F6" }} />
             </div>
-            <p className="text-[11px] text-muted-foreground">PNG Immigration &amp; Citizenship Authority</p>
+            <p className="text-[11px] text-muted-foreground truncate">
+              {organization.footerText || organization.organizationName}
+            </p>
           </div>
         </div>
 
         <p className="text-center text-[11px] text-white/50 mt-4">
-          © {new Date().getFullYear()} PNG Immigration &amp; Citizenship Authority
+          © {new Date().getFullYear()} {organization.organizationName}
         </p>
       </div>
 
@@ -247,7 +248,7 @@ export default function Login() {
                 </div>
               ) : (
                 <div className="text-sm text-muted-foreground">
-                  Enter the email address associated with your ICSA account and we&rsquo;ll send you a link to reset
+                  Enter the email address associated with your {organization.organizationName} account and we&rsquo;ll send you a link to reset
                   your password.
                 </div>
               )}
@@ -266,7 +267,7 @@ export default function Login() {
                   id="forgot-email"
                   type="email"
                   autoComplete="username"
-                  placeholder="name@ica.gov.pg"
+                  placeholder="name@organization.com"
                   value={forgotEmail}
                   onChange={(e) => {
                     setForgotEmail(e.target.value);
@@ -280,8 +281,16 @@ export default function Login() {
                 )}
               </div>
               <p className="text-xs text-muted-foreground">
-                Still need help? Contact ICSA ICT Support at{" "}
-                <span className="font-medium text-foreground">ict@ica.gov.pg</span>.
+                Still need help? Contact {organization.organizationName} IT Support
+                {(organization.supportEmail || organization.contactEmail) ? (
+                  <>
+                    {" "}at{" "}
+                    <span className="font-medium text-foreground">
+                      {organization.supportEmail || organization.contactEmail}
+                    </span>
+                  </>
+                ) : null}
+                .
               </p>
               <div className="flex justify-end gap-2">
                 <Button

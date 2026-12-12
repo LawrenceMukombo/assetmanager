@@ -3,6 +3,7 @@ import { eq, desc, sql, ilike, or, and } from "drizzle-orm";
 import {
   db,
   organizationSettings,
+  DEFAULT_ENABLED_MODULES,
   agencies,
   tenants,
   assets,
@@ -21,8 +22,8 @@ const DEFAULT_SETTINGS = {
   organizationType: "enterprise",
   tagline: "Enterprise Asset & Inventory Management",
   systemTitle: "Asset Management System",
-  logoUrl: null,
-  faviconUrl: null,
+  logoUrl: null as string | null,
+  faviconUrl: null as string | null,
   primaryColor: "#0F4C81",
   accentColor: "#3B82F6",
   currencyCode: "USD",
@@ -34,6 +35,26 @@ const DEFAULT_SETTINGS = {
   level2Plural: "Departments",
   level3Label: "Site / Room",
   level3Plural: "Sites / Rooms",
+  countryCode: "GLOBAL",
+  countryName: "International",
+  defaultLatitude: null as string | null,
+  defaultLongitude: null as string | null,
+  defaultZoom: "6",
+  contactEmail: null as string | null,
+  supportEmail: null as string | null,
+  contactPhone: null as string | null,
+  websiteUrl: null as string | null,
+  address: null as string | null,
+  registrationNumber: null as string | null,
+  footerText: null as string | null,
+  timezone: "UTC",
+  dateFormat: "YYYY-MM-DD",
+  fiscalYearStartMonth: "1",
+  assetTagPrefix: "AST",
+  defaultDepreciationMethod: "straight_line",
+  warrantyAlertDays: "30",
+  publicQrEnabled: true,
+  enabledModules: DEFAULT_ENABLED_MODULES,
   active: true,
 };
 
@@ -64,11 +85,37 @@ async function ensureOrganizationSettingsTable() {
         level2_plural varchar(100) DEFAULT 'Departments',
         level3_label varchar(100) DEFAULT 'Site / Room',
         level3_plural varchar(100) DEFAULT 'Sites / Rooms',
+        country_code varchar(50) DEFAULT 'GLOBAL',
+        country_name varchar(255) DEFAULT 'International',
+        default_latitude varchar(50),
+        default_longitude varchar(50),
+        default_zoom varchar(10) DEFAULT '6',
         active boolean NOT NULL DEFAULT true,
         created_at timestamp NOT NULL DEFAULT now(),
         updated_at timestamp NOT NULL DEFAULT now()
       );
     `);
+    // Additive, non-destructive column migrations for existing databases
+    await db.execute(sql`ALTER TABLE organization_settings ADD COLUMN IF NOT EXISTS country_code varchar(50) DEFAULT 'GLOBAL';`);
+    await db.execute(sql`ALTER TABLE organization_settings ADD COLUMN IF NOT EXISTS country_name varchar(255) DEFAULT 'International';`);
+    await db.execute(sql`ALTER TABLE organization_settings ADD COLUMN IF NOT EXISTS default_latitude varchar(50);`);
+    await db.execute(sql`ALTER TABLE organization_settings ADD COLUMN IF NOT EXISTS default_longitude varchar(50);`);
+    await db.execute(sql`ALTER TABLE organization_settings ADD COLUMN IF NOT EXISTS default_zoom varchar(10) DEFAULT '6';`);
+    await db.execute(sql`ALTER TABLE organization_settings ADD COLUMN IF NOT EXISTS contact_email varchar(255);`);
+    await db.execute(sql`ALTER TABLE organization_settings ADD COLUMN IF NOT EXISTS support_email varchar(255);`);
+    await db.execute(sql`ALTER TABLE organization_settings ADD COLUMN IF NOT EXISTS contact_phone varchar(100);`);
+    await db.execute(sql`ALTER TABLE organization_settings ADD COLUMN IF NOT EXISTS website_url varchar(255);`);
+    await db.execute(sql`ALTER TABLE organization_settings ADD COLUMN IF NOT EXISTS address text;`);
+    await db.execute(sql`ALTER TABLE organization_settings ADD COLUMN IF NOT EXISTS registration_number varchar(120);`);
+    await db.execute(sql`ALTER TABLE organization_settings ADD COLUMN IF NOT EXISTS footer_text varchar(255);`);
+    await db.execute(sql`ALTER TABLE organization_settings ADD COLUMN IF NOT EXISTS timezone varchar(100) DEFAULT 'UTC';`);
+    await db.execute(sql`ALTER TABLE organization_settings ADD COLUMN IF NOT EXISTS date_format varchar(30) DEFAULT 'YYYY-MM-DD';`);
+    await db.execute(sql`ALTER TABLE organization_settings ADD COLUMN IF NOT EXISTS fiscal_year_start_month varchar(10) DEFAULT '1';`);
+    await db.execute(sql`ALTER TABLE organization_settings ADD COLUMN IF NOT EXISTS asset_tag_prefix varchar(30) DEFAULT 'AST';`);
+    await db.execute(sql`ALTER TABLE organization_settings ADD COLUMN IF NOT EXISTS default_depreciation_method varchar(50) DEFAULT 'straight_line';`);
+    await db.execute(sql`ALTER TABLE organization_settings ADD COLUMN IF NOT EXISTS warranty_alert_days varchar(10) DEFAULT '30';`);
+    await db.execute(sql`ALTER TABLE organization_settings ADD COLUMN IF NOT EXISTS public_qr_enabled boolean NOT NULL DEFAULT true;`);
+    await db.execute(sql`ALTER TABLE organization_settings ADD COLUMN IF NOT EXISTS enabled_modules jsonb DEFAULT '{"assets":true,"stock":true,"maintenance":true,"audit":true,"purchaseRequests":true,"gis":true,"reports":true,"publicQr":true}'::jsonb;`);
     hasEnsuredTable = true;
   } catch {
     // Non-fatal if table already exists
@@ -242,6 +289,26 @@ router.get("/v1/public/organization", async (req, res) => {
         level2Plural: settings.level2Plural,
         level3Label: settings.level3Label,
         level3Plural: settings.level3Plural,
+        countryCode: settings.countryCode ?? DEFAULT_SETTINGS.countryCode,
+        countryName: settings.countryName ?? DEFAULT_SETTINGS.countryName,
+        defaultLatitude: settings.defaultLatitude ?? null,
+        defaultLongitude: settings.defaultLongitude ?? null,
+        defaultZoom: settings.defaultZoom ?? DEFAULT_SETTINGS.defaultZoom,
+        contactEmail: settings.contactEmail ?? null,
+        supportEmail: settings.supportEmail ?? null,
+        contactPhone: settings.contactPhone ?? null,
+        websiteUrl: settings.websiteUrl ?? null,
+        address: settings.address ?? null,
+        registrationNumber: settings.registrationNumber ?? null,
+        footerText: settings.footerText ?? null,
+        timezone: settings.timezone ?? DEFAULT_SETTINGS.timezone,
+        dateFormat: settings.dateFormat ?? DEFAULT_SETTINGS.dateFormat,
+        fiscalYearStartMonth: settings.fiscalYearStartMonth ?? DEFAULT_SETTINGS.fiscalYearStartMonth,
+        assetTagPrefix: settings.assetTagPrefix ?? DEFAULT_SETTINGS.assetTagPrefix,
+        defaultDepreciationMethod: settings.defaultDepreciationMethod ?? DEFAULT_SETTINGS.defaultDepreciationMethod,
+        warrantyAlertDays: settings.warrantyAlertDays ?? DEFAULT_SETTINGS.warrantyAlertDays,
+        publicQrEnabled: settings.publicQrEnabled ?? true,
+        enabledModules: settings.enabledModules ?? DEFAULT_ENABLED_MODULES,
       },
     });
   } catch (err) {
@@ -275,9 +342,10 @@ router.get("/v1/organization", requireAuth, async (req, res) => {
 // Update organization profile & hierarchy configuration
 router.patch("/v1/organization", requireAuth, async (req, res) => {
   if (!req.user) return;
-  const allowedRoles = ["Super Admin", "Agency Admin", "Provincial Admin", "System Admin", "Admin"];
-  if (!allowedRoles.includes(req.user.roleName)) {
-    res.status(403).json({ success: false, message: "Admin role required to modify organization settings", data: null });
+  const isSuperAdmin = req.user.roleName === "Super Admin";
+  const isAgencyAdmin = req.user.roleName === "Agency Admin";
+  if (!isSuperAdmin && !isAgencyAdmin) {
+    res.status(403).json({ success: false, message: "Super Admin or Agency Admin role required to modify organization settings", data: null });
     return;
   }
 
@@ -301,13 +369,36 @@ router.patch("/v1/organization", requireAuth, async (req, res) => {
     level2Plural,
     level3Label,
     level3Plural,
+    countryCode,
+    countryName,
+    defaultLatitude,
+    defaultLongitude,
+    defaultZoom,
+    contactEmail,
+    supportEmail,
+    contactPhone,
+    websiteUrl,
+    address,
+    registrationNumber,
+    footerText,
+    timezone,
+    dateFormat,
+    fiscalYearStartMonth,
+    assetTagPrefix,
+    defaultDepreciationMethod,
+    warrantyAlertDays,
+    publicQrEnabled,
+    enabledModules,
   } = req.body ?? {};
 
   // Restrict Agency Admin to their own agency
-  const effectiveAgencyId =
-    req.user.roleName === "Super Admin"
-      ? (targetAgencyId || req.user.agencyId || null)
-      : (req.user.agencyId || null);
+  if (!isSuperAdmin && !req.user.agencyId) {
+    res.status(403).json({ success: false, message: "No agency assigned to your account", data: null });
+    return;
+  }
+  const effectiveAgencyId = isSuperAdmin
+    ? (targetAgencyId || req.user.agencyId || null)
+    : req.user.agencyId;
 
   const current = await getOrInitSettings(effectiveAgencyId);
   const updates: Record<string, unknown> = {
@@ -346,6 +437,35 @@ router.patch("/v1/organization", requireAuth, async (req, res) => {
   if (typeof level3Label === "string" && level3Label.trim()) updates.level3Label = level3Label.trim();
   if (typeof level3Plural === "string" && level3Plural.trim()) updates.level3Plural = level3Plural.trim();
 
+  if (countryCode !== undefined) updates.countryCode = countryCode ? String(countryCode).trim().toUpperCase() : "GLOBAL";
+  if (countryName !== undefined) updates.countryName = countryName ? String(countryName).trim() : "International";
+  if (defaultLatitude !== undefined) updates.defaultLatitude = defaultLatitude ? String(defaultLatitude).trim() : null;
+  if (defaultLongitude !== undefined) updates.defaultLongitude = defaultLongitude ? String(defaultLongitude).trim() : null;
+  if (defaultZoom !== undefined) updates.defaultZoom = defaultZoom ? String(defaultZoom).trim() : "6";
+
+  if (contactEmail !== undefined) updates.contactEmail = contactEmail ? String(contactEmail).trim() : null;
+  if (supportEmail !== undefined) updates.supportEmail = supportEmail ? String(supportEmail).trim() : null;
+  if (contactPhone !== undefined) updates.contactPhone = contactPhone ? String(contactPhone).trim() : null;
+  if (websiteUrl !== undefined) updates.websiteUrl = websiteUrl ? String(websiteUrl).trim() : null;
+  if (address !== undefined) updates.address = address ? String(address).trim() : null;
+  if (registrationNumber !== undefined) updates.registrationNumber = registrationNumber ? String(registrationNumber).trim() : null;
+  if (footerText !== undefined) updates.footerText = footerText ? String(footerText).trim() : null;
+
+  if (timezone !== undefined) updates.timezone = timezone ? String(timezone).trim() : "UTC";
+  if (dateFormat !== undefined) updates.dateFormat = dateFormat ? String(dateFormat).trim() : "YYYY-MM-DD";
+  if (fiscalYearStartMonth !== undefined) updates.fiscalYearStartMonth = fiscalYearStartMonth ? String(fiscalYearStartMonth).trim() : "1";
+  if (assetTagPrefix !== undefined) updates.assetTagPrefix = assetTagPrefix ? String(assetTagPrefix).trim().toUpperCase() : "AST";
+  if (defaultDepreciationMethod !== undefined) updates.defaultDepreciationMethod = defaultDepreciationMethod ? String(defaultDepreciationMethod).trim() : "straight_line";
+  if (warrantyAlertDays !== undefined) updates.warrantyAlertDays = warrantyAlertDays ? String(warrantyAlertDays).trim() : "30";
+  if (typeof publicQrEnabled === "boolean") updates.publicQrEnabled = publicQrEnabled;
+  if (enabledModules && typeof enabledModules === "object" && !Array.isArray(enabledModules)) {
+    updates.enabledModules = {
+      ...DEFAULT_ENABLED_MODULES,
+      ...(current.enabledModules ?? {}),
+      ...enabledModules,
+    };
+  }
+
   try {
     const [updated] = await db
       .update(organizationSettings)
@@ -377,13 +497,21 @@ router.patch("/v1/organization", requireAuth, async (req, res) => {
 
 // ─── MULTI-TENANT ORGANIZATIONS DIRECTORY & MANAGEMENT ───────────────────────────
 
-// GET /v1/organizations - List all organizations / agencies with asset and user statistics
+// GET /v1/organizations - List organizations / agencies (scoped to user's own agency unless national/Super Admin)
 router.get("/v1/organizations", requireAuth, async (req, res) => {
   try {
     const search = typeof req.query.search === "string" ? req.query.search.trim() : null;
     const activeFilter = req.query.active !== undefined ? req.query.active === "true" : null;
+    const canViewAll = req.user?.roleName === "Super Admin" || req.user?.scopeLevel === "national";
 
     const conditions = [];
+    if (!canViewAll) {
+      if (!req.user?.agencyId) {
+        res.json({ success: true, message: "Organizations retrieved", data: [] });
+        return;
+      }
+      conditions.push(eq(agencies.id, req.user.agencyId));
+    }
     if (search) {
       conditions.push(
         or(
@@ -587,6 +715,11 @@ router.post("/v1/organizations", requireAuth, async (req, res) => {
 router.get("/v1/organizations/:id", requireAuth, async (req, res) => {
   try {
     const id = req.params.id as string;
+    const canViewAll = req.user?.roleName === "Super Admin" || req.user?.scopeLevel === "national";
+    if (!canViewAll && req.user?.agencyId !== id) {
+      res.status(403).json({ success: false, message: "Access denied: outside your organization scope", data: null });
+      return;
+    }
     const [ag] = await db.select().from(agencies).where(eq(agencies.id, id)).limit(1);
 
     if (!ag) {

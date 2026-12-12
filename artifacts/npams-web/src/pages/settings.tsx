@@ -1,6 +1,6 @@
 import { useAuth } from "@/hooks/use-auth";
 import { useProvinceBranding } from "@/hooks/use-province-branding";
-import { useOrganization } from "@/context/organization-context";
+import { useOrganization, DEFAULT_ENABLED_MODULES } from "@/context/organization-context";
 import { apiFetchJson } from "@/lib/api-fetch";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
@@ -10,11 +10,13 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Form, FormControl, FormField, FormItem, FormLabel, FormMessage, FormDescription } from "@/components/ui/form";
 import { Input } from "@/components/ui/input";
+import { Textarea } from "@/components/ui/textarea";
+import { Switch } from "@/components/ui/switch";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { useToast } from "@/hooks/use-toast";
 import { Separator } from "@/components/ui/separator";
 import { useEffect, useState } from "react";
-import { Settings as SettingsIcon, Building2, Layers, DollarSign, Palette, CheckCircle2 } from "lucide-react";
+import { Settings as SettingsIcon, Building2, Layers, DollarSign, Palette, Globe, Sliders, Mail } from "lucide-react";
 import { PageHeader } from "@/components/layout/page-header";
 import { LogoUploaderField, BrandColorPickerField } from "@/components/brand-fields";
 
@@ -60,6 +62,35 @@ const organizationSchema = z.object({
   level2Plural: z.string().min(1, "Level 2 plural is required"),
   level3Label: z.string().min(1, "Level 3 label is required"),
   level3Plural: z.string().min(1, "Level 3 plural is required"),
+  countryCode: z.string().optional(),
+  countryName: z.string().optional(),
+  defaultLatitude: z.string().optional(),
+  defaultLongitude: z.string().optional(),
+  defaultZoom: z.string().optional(),
+  contactEmail: z.string().optional(),
+  supportEmail: z.string().optional(),
+  contactPhone: z.string().optional(),
+  websiteUrl: z.string().optional(),
+  address: z.string().optional(),
+  registrationNumber: z.string().optional(),
+  footerText: z.string().optional(),
+  timezone: z.string().optional(),
+  dateFormat: z.string().optional(),
+  fiscalYearStartMonth: z.string().optional(),
+  assetTagPrefix: z.string().optional(),
+  defaultDepreciationMethod: z.string().optional(),
+  warrantyAlertDays: z.string().optional(),
+  publicQrEnabled: z.boolean().optional(),
+  enabledModules: z.object({
+    assets: z.boolean(),
+    stock: z.boolean(),
+    maintenance: z.boolean(),
+    audit: z.boolean(),
+    purchaseRequests: z.boolean(),
+    gis: z.boolean(),
+    reports: z.boolean(),
+    publicQr: z.boolean(),
+  }),
 });
 
 export default function Settings() {
@@ -78,51 +109,58 @@ export default function Settings() {
   const isNational = user?.scope_level === "national";
   const isAgency = user?.scope_level === "agency";
 
-  const orgForm = useForm<z.infer<typeof organizationSchema>>({
-    resolver: zodResolver(organizationSchema),
-    defaultValues: {
-      organizationName: organization.organizationName || "",
-      shortCode: organization.shortCode || "",
-      organizationType: organization.organizationType || "enterprise",
-      systemTitle: organization.systemTitle || "Asset Management System",
-      tagline: organization.tagline || "",
-      logoUrl: organization.logoUrl || "",
-      faviconUrl: organization.faviconUrl || "",
-      primaryColor: organization.primaryColor || "#0F4C81",
-      accentColor: organization.accentColor || "#3B82F6",
-      currencyCode: organization.currencyCode || "USD",
-      currencySymbol: organization.currencySymbol || "$",
-      hierarchyPreset: organization.hierarchyPreset || "corporate",
-      level1Label: organization.level1Label || "Division",
-      level1Plural: organization.level1Plural || "Divisions",
-      level2Label: organization.level2Label || "Department",
-      level2Plural: organization.level2Plural || "Departments",
-      level3Label: organization.level3Label || "Site / Room",
-      level3Plural: organization.level3Plural || "Sites / Rooms",
+  const buildOrgDefaults = () => ({
+    organizationName: organization.organizationName || "",
+    shortCode: organization.shortCode || "",
+    organizationType: organization.organizationType || "enterprise",
+    systemTitle: organization.systemTitle || "Asset Management System",
+    tagline: organization.tagline || "",
+    logoUrl: organization.logoUrl || "",
+    faviconUrl: organization.faviconUrl || "",
+    primaryColor: organization.primaryColor || "#0F4C81",
+    accentColor: organization.accentColor || "#3B82F6",
+    currencyCode: organization.currencyCode || "USD",
+    currencySymbol: organization.currencySymbol || "$",
+    hierarchyPreset: organization.hierarchyPreset || "corporate",
+    level1Label: organization.level1Label || "Division",
+    level1Plural: organization.level1Plural || "Divisions",
+    level2Label: organization.level2Label || "Department",
+    level2Plural: organization.level2Plural || "Departments",
+    level3Label: organization.level3Label || "Site / Room",
+    level3Plural: organization.level3Plural || "Sites / Rooms",
+    countryCode: organization.countryCode || "GLOBAL",
+    countryName: organization.countryName || "International",
+    defaultLatitude: organization.defaultLatitude || "",
+    defaultLongitude: organization.defaultLongitude || "",
+    defaultZoom: organization.defaultZoom || "6",
+    contactEmail: organization.contactEmail || "",
+    supportEmail: organization.supportEmail || "",
+    contactPhone: organization.contactPhone || "",
+    websiteUrl: organization.websiteUrl || "",
+    address: organization.address || "",
+    registrationNumber: organization.registrationNumber || "",
+    footerText: organization.footerText || "",
+    timezone: organization.timezone || "UTC",
+    dateFormat: organization.dateFormat || "YYYY-MM-DD",
+    fiscalYearStartMonth: organization.fiscalYearStartMonth || "1",
+    assetTagPrefix: organization.assetTagPrefix || organization.shortCode || "AST",
+    defaultDepreciationMethod: organization.defaultDepreciationMethod || "straight_line",
+    warrantyAlertDays: organization.warrantyAlertDays || "30",
+    publicQrEnabled: organization.publicQrEnabled ?? true,
+    enabledModules: {
+      ...DEFAULT_ENABLED_MODULES,
+      ...(organization.enabledModules ?? {}),
     },
   });
 
+  const orgForm = useForm<z.infer<typeof organizationSchema>>({
+    resolver: zodResolver(organizationSchema),
+    defaultValues: buildOrgDefaults(),
+  });
+
   useEffect(() => {
-    orgForm.reset({
-      organizationName: organization.organizationName || "",
-      shortCode: organization.shortCode || "",
-      organizationType: organization.organizationType || "enterprise",
-      systemTitle: organization.systemTitle || "Asset Management System",
-      tagline: organization.tagline || "",
-      logoUrl: organization.logoUrl || "",
-      faviconUrl: organization.faviconUrl || "",
-      primaryColor: organization.primaryColor || "#0F4C81",
-      accentColor: organization.accentColor || "#3B82F6",
-      currencyCode: organization.currencyCode || "USD",
-      currencySymbol: organization.currencySymbol || "$",
-      hierarchyPreset: organization.hierarchyPreset || "corporate",
-      level1Label: organization.level1Label || "Division",
-      level1Plural: organization.level1Plural || "Divisions",
-      level2Label: organization.level2Label || "Department",
-      level2Plural: organization.level2Plural || "Departments",
-      level3Label: organization.level3Label || "Site / Room",
-      level3Plural: organization.level3Plural || "Sites / Rooms",
-    });
+    orgForm.reset(buildOrgDefaults());
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [organization, orgForm]);
 
   const handlePresetChange = (preset: string) => {
@@ -309,7 +347,7 @@ export default function Settings() {
                     render={({ field }) => (
                       <FormItem>
                         <FormLabel>Phone Number</FormLabel>
-                        <FormControl><Input placeholder="+675 xxx xxxx" {...field} /></FormControl>
+                        <FormControl><Input placeholder="+1 555 000 0000" {...field} /></FormControl>
                         <FormMessage />
                       </FormItem>
                     )}
@@ -398,7 +436,7 @@ export default function Settings() {
                     render={({ field }) => (
                       <FormItem>
                         <FormLabel>Agency Name</FormLabel>
-                        <FormControl><Input {...field} placeholder="e.g. PNG Immigration & Citizenship Authority" /></FormControl>
+                        <FormControl><Input {...field} placeholder="e.g. Acme Corporation / Ministry of Health" /></FormControl>
                         <FormMessage />
                       </FormItem>
                     )}
@@ -873,6 +911,300 @@ export default function Settings() {
                             </FormItem>
                           )}
                         />
+                      </div>
+                    </div>
+                  </div>
+
+                  <Separator />
+
+                  {/* Contact, Address & Support */}
+                  <div className="space-y-4">
+                    <h4 className="text-sm font-semibold uppercase tracking-wider text-muted-foreground flex items-center gap-1.5">
+                      <Mail className="w-4 h-4" /> Contact, Support &amp; Legal Profile
+                    </h4>
+                    <div className="grid md:grid-cols-2 gap-4">
+                      <FormField
+                        control={orgForm.control}
+                        name="contactEmail"
+                        render={({ field }) => (
+                          <FormItem>
+                            <FormLabel>Primary Contact Email</FormLabel>
+                            <FormControl><Input type="email" {...field} placeholder="info@organization.com" /></FormControl>
+                            <FormMessage />
+                          </FormItem>
+                        )}
+                      />
+                      <FormField
+                        control={orgForm.control}
+                        name="supportEmail"
+                        render={({ field }) => (
+                          <FormItem>
+                            <FormLabel>IT / Helpdesk Support Email</FormLabel>
+                            <FormControl><Input type="email" {...field} placeholder="support@organization.com" /></FormControl>
+                            <FormDescription>Shown on login recovery and system status pages.</FormDescription>
+                            <FormMessage />
+                          </FormItem>
+                        )}
+                      />
+                      <FormField
+                        control={orgForm.control}
+                        name="contactPhone"
+                        render={({ field }) => (
+                          <FormItem>
+                            <FormLabel>Phone Number</FormLabel>
+                            <FormControl><Input {...field} placeholder="+1 555 123 4567" /></FormControl>
+                            <FormMessage />
+                          </FormItem>
+                        )}
+                      />
+                      <FormField
+                        control={orgForm.control}
+                        name="websiteUrl"
+                        render={({ field }) => (
+                          <FormItem>
+                            <FormLabel>Website URL</FormLabel>
+                            <FormControl><Input {...field} placeholder="https://www.organization.com" /></FormControl>
+                            <FormMessage />
+                          </FormItem>
+                        )}
+                      />
+                      <FormField
+                        control={orgForm.control}
+                        name="registrationNumber"
+                        render={({ field }) => (
+                          <FormItem>
+                            <FormLabel>Registration / Tax ID</FormLabel>
+                            <FormControl><Input {...field} placeholder="e.g. REG-2026-00123" /></FormControl>
+                            <FormMessage />
+                          </FormItem>
+                        )}
+                      />
+                      <FormField
+                        control={orgForm.control}
+                        name="footerText"
+                        render={({ field }) => (
+                          <FormItem>
+                            <FormLabel>Custom Footer / Copyright Label</FormLabel>
+                            <FormControl><Input {...field} placeholder="e.g. Acme Asset Management Portal" /></FormControl>
+                            <FormMessage />
+                          </FormItem>
+                        )}
+                      />
+                    </div>
+                    <FormField
+                      control={orgForm.control}
+                      name="address"
+                      render={({ field }) => (
+                        <FormItem>
+                          <FormLabel>Headquarters / Physical Address</FormLabel>
+                          <FormControl><Textarea rows={2} {...field} placeholder="Street address, city, postal code, country" /></FormControl>
+                          <FormMessage />
+                        </FormItem>
+                      )}
+                    />
+                  </div>
+
+                  <Separator />
+
+                  {/* Regional, Map & Localization */}
+                  <div className="space-y-4">
+                    <h4 className="text-sm font-semibold uppercase tracking-wider text-muted-foreground flex items-center gap-1.5">
+                      <Globe className="w-4 h-4" /> Regional, Localization &amp; Map Defaults
+                    </h4>
+                    <div className="grid md:grid-cols-3 gap-4">
+                      <FormField
+                        control={orgForm.control}
+                        name="countryName"
+                        render={({ field }) => (
+                          <FormItem>
+                            <FormLabel>Country / Region Name</FormLabel>
+                            <FormControl><Input {...field} placeholder="e.g. United States, Kenya, Australia" /></FormControl>
+                            <FormMessage />
+                          </FormItem>
+                        )}
+                      />
+                      <FormField
+                        control={orgForm.control}
+                        name="countryCode"
+                        render={({ field }) => (
+                          <FormItem>
+                            <FormLabel>Country Code</FormLabel>
+                            <FormControl><Input {...field} placeholder="e.g. US, KE, AU, GLOBAL" /></FormControl>
+                            <FormMessage />
+                          </FormItem>
+                        )}
+                      />
+                      <FormField
+                        control={orgForm.control}
+                        name="timezone"
+                        render={({ field }) => (
+                          <FormItem>
+                            <FormLabel>Timezone (IANA)</FormLabel>
+                            <FormControl><Input {...field} placeholder="e.g. UTC, Africa/Lusaka, America/New_York" /></FormControl>
+                            <FormMessage />
+                          </FormItem>
+                        )}
+                      />
+                      <FormField
+                        control={orgForm.control}
+                        name="dateFormat"
+                        render={({ field }) => (
+                          <FormItem>
+                            <FormLabel>Preferred Date Format</FormLabel>
+                            <Select onValueChange={field.onChange} value={field.value || "YYYY-MM-DD"}>
+                              <FormControl>
+                                <SelectTrigger><SelectValue /></SelectTrigger>
+                              </FormControl>
+                              <SelectContent>
+                                <SelectItem value="YYYY-MM-DD">YYYY-MM-DD (ISO)</SelectItem>
+                                <SelectItem value="DD/MM/YYYY">DD/MM/YYYY</SelectItem>
+                                <SelectItem value="MM/DD/YYYY">MM/DD/YYYY</SelectItem>
+                                <SelectItem value="DD MMM YYYY">DD MMM YYYY</SelectItem>
+                              </SelectContent>
+                            </Select>
+                            <FormMessage />
+                          </FormItem>
+                        )}
+                      />
+                      <FormField
+                        control={orgForm.control}
+                        name="fiscalYearStartMonth"
+                        render={({ field }) => (
+                          <FormItem>
+                            <FormLabel>Fiscal Year Start Month</FormLabel>
+                            <Select onValueChange={field.onChange} value={field.value || "1"}>
+                              <FormControl>
+                                <SelectTrigger><SelectValue /></SelectTrigger>
+                              </FormControl>
+                              <SelectContent>
+                                <SelectItem value="1">January (1)</SelectItem>
+                                <SelectItem value="4">April (4)</SelectItem>
+                                <SelectItem value="7">July (7)</SelectItem>
+                                <SelectItem value="10">October (10)</SelectItem>
+                              </SelectContent>
+                            </Select>
+                            <FormMessage />
+                          </FormItem>
+                        )}
+                      />
+                      <FormField
+                        control={orgForm.control}
+                        name="defaultZoom"
+                        render={({ field }) => (
+                          <FormItem>
+                            <FormLabel>Default GIS Map Zoom</FormLabel>
+                            <FormControl><Input {...field} placeholder="6" /></FormControl>
+                            <FormMessage />
+                          </FormItem>
+                        )}
+                      />
+                      <FormField
+                        control={orgForm.control}
+                        name="defaultLatitude"
+                        render={({ field }) => (
+                          <FormItem>
+                            <FormLabel>Default Map Latitude</FormLabel>
+                            <FormControl><Input {...field} placeholder="e.g. -13.1339" /></FormControl>
+                            <FormMessage />
+                          </FormItem>
+                        )}
+                      />
+                      <FormField
+                        control={orgForm.control}
+                        name="defaultLongitude"
+                        render={({ field }) => (
+                          <FormItem>
+                            <FormLabel>Default Map Longitude</FormLabel>
+                            <FormControl><Input {...field} placeholder="e.g. 27.8493" /></FormControl>
+                            <FormMessage />
+                          </FormItem>
+                        )}
+                      />
+                    </div>
+                  </div>
+
+                  <Separator />
+
+                  {/* Operational Policies & Feature Modules */}
+                  <div className="space-y-4">
+                    <h4 className="text-sm font-semibold uppercase tracking-wider text-muted-foreground flex items-center gap-1.5">
+                      <Sliders className="w-4 h-4" /> Asset Policies &amp; Enabled Modules
+                    </h4>
+                    <div className="grid md:grid-cols-3 gap-4">
+                      <FormField
+                        control={orgForm.control}
+                        name="assetTagPrefix"
+                        render={({ field }) => (
+                          <FormItem>
+                            <FormLabel>Default Asset Tag Prefix</FormLabel>
+                            <FormControl><Input {...field} placeholder="e.g. AST, ACME, HQ" /></FormControl>
+                            <FormMessage />
+                          </FormItem>
+                        )}
+                      />
+                      <FormField
+                        control={orgForm.control}
+                        name="defaultDepreciationMethod"
+                        render={({ field }) => (
+                          <FormItem>
+                            <FormLabel>Default Depreciation Method</FormLabel>
+                            <Select onValueChange={field.onChange} value={field.value || "straight_line"}>
+                              <FormControl>
+                                <SelectTrigger><SelectValue /></SelectTrigger>
+                              </FormControl>
+                              <SelectContent>
+                                <SelectItem value="straight_line">Straight-Line</SelectItem>
+                                <SelectItem value="declining_balance">Declining Balance</SelectItem>
+                              </SelectContent>
+                            </Select>
+                            <FormMessage />
+                          </FormItem>
+                        )}
+                      />
+                      <FormField
+                        control={orgForm.control}
+                        name="warrantyAlertDays"
+                        render={({ field }) => (
+                          <FormItem>
+                            <FormLabel>Warranty Alert Lead (Days)</FormLabel>
+                            <FormControl><Input type="number" min={1} max={365} {...field} placeholder="30" /></FormControl>
+                            <FormMessage />
+                          </FormItem>
+                        )}
+                      />
+                    </div>
+
+                    <div className="pt-2">
+                      <p className="text-xs font-medium text-muted-foreground mb-3">
+                        Enable or hide modules for your organization&apos;s sidebar and workflows:
+                      </p>
+                      <div className="grid sm:grid-cols-2 md:grid-cols-4 gap-3">
+                        {(
+                          [
+                            ["assets", "Asset Register"],
+                            ["stock", "Stock & Inventory"],
+                            ["maintenance", "Maintenance"],
+                            ["audit", "Audit Sessions"],
+                            ["purchaseRequests", "Purchase Requests"],
+                            ["gis", "GIS Map"],
+                            ["reports", "Reports"],
+                            ["publicQr", "Public QR Portal"],
+                          ] as const
+                        ).map(([key, label]) => (
+                          <FormField
+                            key={key}
+                            control={orgForm.control}
+                            name={`enabledModules.${key}`}
+                            render={({ field }) => (
+                              <FormItem className="flex items-center justify-between rounded-lg border p-3 bg-muted/20 space-y-0">
+                                <FormLabel className="text-xs font-medium cursor-pointer">{label}</FormLabel>
+                                <FormControl>
+                                  <Switch checked={field.value} onCheckedChange={field.onChange} />
+                                </FormControl>
+                              </FormItem>
+                            )}
+                          />
+                        ))}
                       </div>
                     </div>
                   </div>

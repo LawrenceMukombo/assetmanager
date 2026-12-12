@@ -9,6 +9,16 @@ import { logger } from "./lib/logger";
 
 const app: Express = express();
 
+app.disable("x-powered-by");
+
+// Basic security headers for all responses
+app.use((_req: Request, res: Response, next: NextFunction) => {
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  res.setHeader("X-Frame-Options", "SAMEORIGIN");
+  res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
+  next();
+});
+
 app.use(
   pinoHttp({
     logger,
@@ -28,11 +38,31 @@ app.use(
     },
   }),
 );
-app.use(cors());
-app.use(express.json());
-app.use(express.urlencoded({ extended: true }));
+
+const allowedOrigins = process.env.CORS_ORIGIN
+  ? process.env.CORS_ORIGIN.split(",").map((o) => o.trim()).filter(Boolean)
+  : null;
+
+app.use(
+  cors(
+    allowedOrigins && allowedOrigins.length > 0
+      ? { origin: allowedOrigins, credentials: true }
+      : undefined,
+  ),
+);
+app.use(express.json({ limit: "10mb" }));
+app.use(express.urlencoded({ extended: true, limit: "10mb" }));
 
 app.use("/api", router);
+
+// Return JSON 404 for unknown API routes instead of falling through to SPA HTML
+app.use("/api", (_req: Request, res: Response) => {
+  res.status(404).json({
+    success: false,
+    message: "API endpoint not found",
+    code: "NOT_FOUND",
+  });
+});
 
 // Serve frontend static files whenever the built assets are co-located with
 // this bundle (i.e. in production). Checking file existence avoids any
@@ -60,5 +90,16 @@ if (existsSync(indexHtml)) {
 } else {
   logger.warn({ frontendDist, serverDir }, "Frontend dist/index.html not found — API-only mode");
 }
+
+// Centralized error handler — never expose raw stack traces to clients
+app.use((err: unknown, req: Request, res: Response, _next: NextFunction) => {
+  req.log?.error({ err }, "Unhandled server error");
+  if (res.headersSent) return;
+  res.status(500).json({
+    success: false,
+    message: "An unexpected server error occurred.",
+    code: "INTERNAL_SERVER_ERROR",
+  });
+});
 
 export default app;

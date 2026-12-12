@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { useParams } from "wouter";
+import { useOrganization } from "@/context/organization-context";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -52,14 +53,7 @@ const CONDITION_COLORS: Record<string, string> = {
 
 function fmtDate(d: string | null | undefined) {
   if (!d) return "—";
-  return new Date(d).toLocaleDateString("en-PG", { year: "numeric", month: "long", day: "numeric" });
-}
-
-function fmtCost(v: string | null | undefined) {
-  if (!v) return "—";
-  const n = parseFloat(v);
-  if (isNaN(n)) return "—";
-  return `K ${n.toLocaleString("en-PG", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  return new Date(d).toLocaleDateString(undefined, { year: "numeric", month: "long", day: "numeric" });
 }
 
 interface PublicAsset {
@@ -101,6 +95,7 @@ function InfoRow({ icon: Icon, label, value }: { icon: typeof MapPin; label: str
 
 export default function PublicAsset() {
   const { id } = useParams<{ id: string }>();
+  const { organization, hierarchy, formatCurrency } = useOrganization();
   const [asset, setAsset] = useState<PublicAsset | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -124,7 +119,7 @@ export default function PublicAsset() {
 
   const StatusIcon = asset ? (STATUS_ICONS[asset.status] ?? FileText) : FileText;
   const statusColor = asset ? (STATUS_COLORS[asset.status] ?? "#94a3b8") : "#94a3b8";
-  const accent = asset?.province?.themeAccentColor ?? "#0F4C81";
+  const accent = asset?.province?.themeAccentColor ?? organization.primaryColor ?? "#0F4C81";
 
   const warrantyOk = asset?.warrantyExpiry ? new Date(asset.warrantyExpiry) > new Date() : null;
 
@@ -133,10 +128,19 @@ export default function PublicAsset() {
       {/* Top banner */}
       <div className="border-b bg-white shadow-sm">
         <div className="max-w-2xl mx-auto px-4 py-3 flex items-center gap-3">
-          <img src="/agencies/pngica.svg" alt="ICSA" className="w-9 h-9 rounded-sm object-contain bg-white p-0.5 border" />
+          {organization.logoUrl ? (
+            <img src={organization.logoUrl} alt={organization.organizationName} className="w-9 h-9 rounded-sm object-contain bg-white p-0.5 border" />
+          ) : (
+            <div
+              className="w-9 h-9 rounded-sm flex items-center justify-center text-white text-xs font-bold shrink-0"
+              style={{ backgroundColor: accent }}
+            >
+              {organization.shortCode?.slice(0, 3) || "AM"}
+            </div>
+          )}
           <div>
-            <p className="text-xs text-muted-foreground font-medium">ICSA · Papua New Guinea</p>
-            <p className="text-[10px] text-muted-foreground">PNG Immigration &amp; Citizenship Authority</p>
+            <p className="text-xs text-muted-foreground font-medium">{organization.organizationName}</p>
+            <p className="text-[10px] text-muted-foreground">{organization.systemTitle}</p>
           </div>
           {asset?.province?.flagUrl && (
             <img
@@ -222,13 +226,13 @@ export default function PublicAsset() {
                 {/* Location */}
                 <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wider pb-1">Location</p>
                 {asset.province?.provinceName && (
-                  <InfoRow icon={MapPin} label="Province" value={asset.province.provinceName} />
+                  <InfoRow icon={MapPin} label={hierarchy.level1} value={asset.province.provinceName} />
                 )}
                 {asset.district?.districtName && (
-                  <InfoRow icon={Building2} label="District" value={asset.district.districtName} />
+                  <InfoRow icon={Building2} label={hierarchy.level2} value={asset.district.districtName} />
                 )}
                 {asset.facility?.facilityName && (
-                  <InfoRow icon={Building2} label="Facility" value={asset.facility.facilityName} />
+                  <InfoRow icon={Building2} label={hierarchy.level3} value={asset.facility.facilityName} />
                 )}
                 {asset.assignedUser?.fullName && (
                   <InfoRow icon={User} label="Assigned To" value={asset.assignedUser.fullName} />
@@ -239,7 +243,7 @@ export default function PublicAsset() {
                 {/* Financial */}
                 <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wider pb-1">Financial</p>
                 {asset.purchaseCost && (
-                  <InfoRow icon={DollarSign} label="Purchase Cost" value={fmtCost(asset.purchaseCost)} />
+                  <InfoRow icon={DollarSign} label="Purchase Cost" value={formatCurrency(asset.purchaseCost)} />
                 )}
                 {asset.purchaseDate && (
                   <InfoRow icon={Calendar} label="Purchase Date" value={fmtDate(asset.purchaseDate)} />
@@ -282,7 +286,7 @@ export default function PublicAsset() {
 
         <div className="text-center pt-4 pb-8">
           <p className="text-[10px] text-muted-foreground">
-            This record is publicly accessible via QR code scan. Managed by ICSA · Papua New Guinea.
+            This record is publicly accessible via QR code scan. Managed by {organization.organizationName}.
           </p>
         </div>
       </div>

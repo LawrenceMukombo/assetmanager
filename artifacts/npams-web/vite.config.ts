@@ -5,18 +5,13 @@ import path from "path";
 
 const rawPort = process.env.PORT;
 const isBuild = process.argv.includes("build");
-
-if (!rawPort && !isBuild) {
-  throw new Error(
-    "PORT environment variable is required but was not provided.",
-  );
-}
-
-const port = rawPort ? Number(rawPort) : 3000;
+const port = rawPort ? Number(rawPort) : 5173;
 
 if (!isBuild && (Number.isNaN(port) || port <= 0)) {
   throw new Error(`Invalid PORT value: "${rawPort}"`);
 }
+
+const apiTarget = process.env.VITE_API_PROXY_TARGET || "http://localhost:5000";
 
 const basePath = process.env.BASE_PATH ?? "/";
 
@@ -45,6 +40,12 @@ export default defineConfig({
     port,
     host: "0.0.0.0",
     allowedHosts: true,
+    proxy: {
+      "/api": {
+        target: apiTarget,
+        changeOrigin: true,
+      },
+    },
     fs: {
       strict: true,
       deny: ["**/.*"],

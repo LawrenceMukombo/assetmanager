@@ -301,10 +301,10 @@ export default function AssetForm() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedCategoryId, categoriesData, isEdit]);
 
-  const { data: districtsData } = useGetDistrictsByProvince(selectedProvince, {
+  const { data: districtsData } = useGetDistrictsByProvince(selectedProvince || "", {
     query: {
       enabled: !!selectedProvince,
-      queryKey: getGetDistrictsByProvinceQueryKey(selectedProvince)
+      queryKey: getGetDistrictsByProvinceQueryKey(selectedProvince || "")
     }
   });
 

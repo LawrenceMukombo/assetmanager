@@ -4,7 +4,7 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useAuth } from "@/hooks/use-auth";
 import { ADMIN_ROLES, OFFICER_ROLES } from "@/App";
 import { apiFetchJson } from "@/lib/api-fetch";
-import { useGetProvinces } from "@workspace/api-client-react";
+import { useGetProvinces, getGetProvincesQueryKey } from "@workspace/api-client-react";
 import { useOrganization } from "@/context/organization-context";
 import { format } from "date-fns";
 import {
@@ -128,7 +128,9 @@ export default function Audit() {
     enabled: isOfficer,
   });
 
-  const { data: provincesData } = useGetProvinces({ query: { enabled: isAdmin && user?.scope_level === "national" } });
+  const { data: provincesData } = useGetProvinces({
+    query: { enabled: isAdmin && user?.scope_level === "national", queryKey: getGetProvincesQueryKey() },
+  });
 
   const createMutation = useMutation({
     mutationFn: async () => {

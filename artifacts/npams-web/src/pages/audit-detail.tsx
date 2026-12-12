@@ -5,7 +5,14 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useAuth } from "@/hooks/use-auth";
 import { ADMIN_ROLES } from "@/App";
 import { apiFetchJson } from "@/lib/api-fetch";
-import { useGetProvinces, useGetDistrictsByProvince, useGetFacilitiesByDistrict } from "@workspace/api-client-react";
+import {
+  useGetProvinces,
+  getGetProvincesQueryKey,
+  useGetDistrictsByProvince,
+  getGetDistrictsByProvinceQueryKey,
+  useGetFacilitiesByDistrict,
+  getGetFacilitiesByDistrictQueryKey,
+} from "@workspace/api-client-react";
 import { format } from "date-fns";
 import {
   Card, CardContent, CardHeader, CardTitle,
@@ -87,14 +94,26 @@ export default function AuditDetail() {
     },
   });
 
-  const { data: provincesData } = useGetProvinces({ query: { enabled: showAssign } });
+  const { data: provincesData } = useGetProvinces({
+    query: { enabled: showAssign, queryKey: getGetProvincesQueryKey() },
+  });
   const { data: districtsData } = useGetDistrictsByProvince(
     assignForm.provinceId,
-    { query: { enabled: showAssign && !!assignForm.provinceId } }
+    {
+      query: {
+        enabled: showAssign && !!assignForm.provinceId,
+        queryKey: getGetDistrictsByProvinceQueryKey(assignForm.provinceId),
+      },
+    }
   );
   const { data: facilitiesData } = useGetFacilitiesByDistrict(
     assignForm.districtId,
-    { query: { enabled: showAssign && !!assignForm.districtId } }
+    {
+      query: {
+        enabled: showAssign && !!assignForm.districtId,
+        queryKey: getGetFacilitiesByDistrictQueryKey(assignForm.districtId),
+      },
+    }
   );
 
   const officersQuery = useQuery<{ id: string; fullName: string }[]>({

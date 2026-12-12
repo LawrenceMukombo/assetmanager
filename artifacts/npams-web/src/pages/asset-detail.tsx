@@ -28,6 +28,7 @@ import { format } from "date-fns";
 import { useQueryClient } from "@tanstack/react-query";
 import { apiFetchJson, apiFetch } from "@/lib/api-fetch";
 import { useAuth } from "@/hooks/use-auth";
+import { useOrganization } from "@/context/organization-context";
 import { useToast } from "@/hooks/use-toast";
 import {
   useGetProvinces,
@@ -175,7 +176,10 @@ export default function AssetDetailPage() {
     query: { enabled: !!transferToDistrictId, queryKey: getGetFacilitiesByDistrictQueryKey(transferToDistrictId) }
   });
 
-  const asset = data?.data;
+  const { organization, formatCurrency } = useOrganization();
+  const asset = data?.data as (AssetDetail & {
+    agency?: { id?: string; agencyName: string; agencyCode?: string; logoUrl?: string | null } | null;
+  }) | undefined;
   const depreciation = (asset as (AssetDetail & { depreciation?: DepreciationData }))?.depreciation ?? null;
   const activityLogs = (asset as AssetDetail & { activity_logs?: { id: string; actionType?: string; description?: string; createdAt?: string }[] })?.activity_logs ?? [];
   const isAdmin = ADMIN_ROLES.includes(user?.role || "");
@@ -787,7 +791,10 @@ export default function AssetDetailPage() {
               >
                 {/* Header */}
                 <div className="text-center border-b pb-2 mb-2">
-                  <p className="text-[10px] font-bold tracking-widest text-gray-500 uppercase">ICSA · Papua New Guinea</p>
+                  <p className="text-[10px] font-bold tracking-widest text-gray-500 uppercase">
+                    {asset.agency?.agencyName || organization.organizationName}
+                    {organization.countryName && organization.countryCode !== "GLOBAL" ? ` · ${organization.countryName}` : ""}
+                  </p>
                 </div>
 
                 {/* QR Code */}
@@ -855,7 +862,7 @@ export default function AssetDetailPage() {
                 {/* Financials */}
                 <div className="text-xs border-t pt-2 space-y-0.5">
                   {asset.purchaseCost && (
-                    <p className="text-gray-500">Purchase Cost: <span className="text-black font-medium">K {Number(asset.purchaseCost).toLocaleString()}</span></p>
+                    <p className="text-gray-500">Purchase Cost: <span className="text-black font-medium">{formatCurrency(asset.purchaseCost)}</span></p>
                   )}
                   {asset.purchaseDate && (
                     <p className="text-gray-500">Purchase Date: <span className="text-black font-medium">{format(new Date(asset.purchaseDate), "dd MMM yyyy")}</span></p>

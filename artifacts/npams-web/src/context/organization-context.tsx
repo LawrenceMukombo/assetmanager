@@ -2,6 +2,28 @@ import { createContext, useContext, useState, useEffect, useCallback, ReactNode 
 import { apiFetchJson } from "@/lib/api-fetch";
 import { queryClient } from "@/App";
 
+export interface EnabledModulesConfig {
+  assets: boolean;
+  stock: boolean;
+  maintenance: boolean;
+  audit: boolean;
+  purchaseRequests: boolean;
+  gis: boolean;
+  reports: boolean;
+  publicQr: boolean;
+}
+
+export const DEFAULT_ENABLED_MODULES: EnabledModulesConfig = {
+  assets: true,
+  stock: true,
+  maintenance: true,
+  audit: true,
+  purchaseRequests: true,
+  gis: true,
+  reports: true,
+  publicQr: true,
+};
+
 export interface OrganizationSettings {
   id?: string;
   agencyId?: string | null;
@@ -28,6 +50,21 @@ export interface OrganizationSettings {
   defaultLatitude?: string | null;
   defaultLongitude?: string | null;
   defaultZoom?: string | null;
+  contactEmail?: string | null;
+  supportEmail?: string | null;
+  contactPhone?: string | null;
+  websiteUrl?: string | null;
+  address?: string | null;
+  registrationNumber?: string | null;
+  footerText?: string | null;
+  timezone?: string | null;
+  dateFormat?: string | null;
+  fiscalYearStartMonth?: string | null;
+  assetTagPrefix?: string | null;
+  defaultDepreciationMethod?: string | null;
+  warrantyAlertDays?: string | null;
+  publicQrEnabled?: boolean;
+  enabledModules?: EnabledModulesConfig;
 }
 
 export interface HierarchyLabels {
@@ -65,6 +102,7 @@ interface OrganizationContextType {
   refreshOrganization: () => Promise<void>;
   updateOrganization: (updates: Partial<OrganizationSettings>, targetAgencyId?: string | null) => Promise<{ ok: boolean; message?: string }>;
   formatCurrency: (amount: number | string | null | undefined) => string;
+  isModuleEnabled: (moduleKey: keyof EnabledModulesConfig) => boolean;
 }
 
 const DEFAULT_ORGANIZATION: OrganizationSettings = {
@@ -86,11 +124,26 @@ const DEFAULT_ORGANIZATION: OrganizationSettings = {
   level2Plural: "Departments",
   level3Label: "Site / Room",
   level3Plural: "Sites / Rooms",
-  countryCode: "PNG",
-  countryName: "Papua New Guinea",
-  defaultLatitude: "-6.3150",
-  defaultLongitude: "143.9555",
+  countryCode: "GLOBAL",
+  countryName: "International",
+  defaultLatitude: null,
+  defaultLongitude: null,
   defaultZoom: "6",
+  contactEmail: null,
+  supportEmail: null,
+  contactPhone: null,
+  websiteUrl: null,
+  address: null,
+  registrationNumber: null,
+  footerText: null,
+  timezone: "UTC",
+  dateFormat: "YYYY-MM-DD",
+  fiscalYearStartMonth: "1",
+  assetTagPrefix: "AST",
+  defaultDepreciationMethod: "straight_line",
+  warrantyAlertDays: "30",
+  publicQrEnabled: true,
+  enabledModules: DEFAULT_ENABLED_MODULES,
 };
 
 const STORAGE_KEY = "npams_org_settings";
@@ -191,15 +244,17 @@ export function OrganizationProvider({ children }: { children: ReactNode }) {
         }
       }
 
-      // Also fetch list of all organizations for the switcher
-      const orgsRes = await apiFetchJson<any>("/api/v1/organizations");
-      if (orgsRes.ok && orgsRes.data) {
-        const list = Array.isArray(orgsRes.data)
-          ? orgsRes.data
-          : Array.isArray(orgsRes.data.data)
-          ? orgsRes.data.data
-          : [];
-        setAllOrganizations(list);
+      // Also fetch list of all organizations for the switcher (only when authenticated)
+      if (localStorage.getItem("npams_token")) {
+        const orgsRes = await apiFetchJson<any>("/api/v1/organizations");
+        if (orgsRes.ok && orgsRes.data) {
+          const list = Array.isArray(orgsRes.data)
+            ? orgsRes.data
+            : Array.isArray(orgsRes.data.data)
+            ? orgsRes.data.data
+            : [];
+          setAllOrganizations(list);
+        }
       }
     } catch (err) {
       console.warn("Failed to load organization settings, using defaults/cache:", err);
@@ -273,6 +328,15 @@ export function OrganizationProvider({ children }: { children: ReactNode }) {
     [organization.currencySymbol]
   );
 
+  const isModuleEnabled = useCallback(
+    (moduleKey: keyof EnabledModulesConfig): boolean => {
+      const mods = organization.enabledModules;
+      if (!mods) return true;
+      return mods[moduleKey] !== false;
+    },
+    [organization.enabledModules]
+  );
+
   const hierarchy: HierarchyLabels = {
     preset: organization.hierarchyPreset || "corporate",
     level1: organization.level1Label || "Division",
@@ -295,6 +359,7 @@ export function OrganizationProvider({ children }: { children: ReactNode }) {
         refreshOrganization,
         updateOrganization,
         formatCurrency,
+        isModuleEnabled,
       }}
     >
       {children}

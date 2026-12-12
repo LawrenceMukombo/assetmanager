@@ -4,7 +4,8 @@ import { eq } from "drizzle-orm";
 import crypto from "crypto";
 import { and, gt, isNull, or, isNotNull, lt } from "drizzle-orm";
 import { db } from "@workspace/db";
-import { users, userRoles, roles, userScope, provinces, agencies, passwordResetTokens, refreshTokens, passwordResetEmailLog } from "@workspace/db";
+import { users, userRoles, roles, userScope, provinces, agencies, passwordResetTokens, refreshTokens, passwordResetEmailLog, organizationSettings } from "@workspace/db";
+import { desc } from "drizzle-orm";
 import { logger } from "../lib/logger";
 import {
   signAccessToken,
@@ -60,21 +61,37 @@ export async function sendPasswordResetEmail(
 ) {
   const url = `${resolveAppBaseUrl()}/reset-password?token=${encodeURIComponent(rawToken)}`;
   const expiresIso = expiresAt.toISOString();
-  const subject = "NPAMS — Reset your password";
+  let appTitle = "Asset Management System";
+  let orgName = "Asset Manager";
+  try {
+    const [orgRow] = await db
+      .select({
+        organizationName: organizationSettings.organizationName,
+        systemTitle: organizationSettings.systemTitle,
+      })
+      .from(organizationSettings)
+      .orderBy(desc(organizationSettings.updatedAt))
+      .limit(1);
+    if (orgRow?.organizationName) orgName = orgRow.organizationName;
+    if (orgRow?.systemTitle) appTitle = orgRow.systemTitle;
+  } catch {
+    // Non-fatal fallback
+  }
+  const subject = `${orgName} — Reset your password`;
   const text =
     `Hello ${user.fullName},\n\n` +
-    `A password reset has been requested for your NPAMS account (${user.email}).\n` +
+    `A password reset has been requested for your ${appTitle} account (${user.email}).\n` +
     `Open the link below to choose a new password. The link can only be used once and expires at ${expiresIso}.\n\n` +
     `${url}\n\n` +
     `If you did not request this reset, you can safely ignore this email — your current password remains active until the link is used.\n\n` +
-    `— NPAMS`;
+    `— ${orgName}`;
   const html =
     `<p>Hello ${user.fullName},</p>` +
-    `<p>A password reset has been requested for your NPAMS account (<strong>${user.email}</strong>).</p>` +
+    `<p>A password reset has been requested for your ${appTitle} account (<strong>${user.email}</strong>).</p>` +
     `<p>Open the link below to choose a new password. The link can only be used once and expires at <strong>${expiresIso}</strong>.</p>` +
     `<p><a href="${url}">${url}</a></p>` +
     `<p>If you did not request this reset, you can safely ignore this email — your current password remains active until the link is used.</p>` +
-    `<p>— NPAMS</p>`;
+    `<p>— ${orgName}</p>`;
 
   let result: Awaited<ReturnType<typeof sendEmail>>;
   let thrownError: unknown = null;
@@ -116,14 +133,16 @@ export async function sendPasswordResetEmail(
 const router = Router();
 
 router.post("/v1/auth/login", async (req, res) => {
-  const { email, password } = req.body;
-  if (!email || !password) {
+  const { email, password } = req.body ?? {};
+  if (!email || typeof email !== "string" || !password || typeof password !== "string") {
     res.status(400).json({ success: false, message: "Email and password required", data: null });
     return;
   }
 
+  const normalizedEmail = email.trim().toLowerCase();
+
   try {
-    const [user] = await db.select().from(users).where(eq(users.email, email)).limit(1);
+    const [user] = await db.select().from(users).where(eq(users.email, normalizedEmail)).limit(1);
     if (!user || !user.active) {
       res.status(401).json({ success: false, message: "Invalid credentials", data: null });
       return;
@@ -350,7 +369,8 @@ router.post("/v1/auth/forgot-password", async (req, res) => {
   }
 
   try {
-    const [user] = await db.select().from(users).where(eq(users.email, email)).limit(1);
+    const normalizedEmail = email.trim().toLowerCase();
+    const [user] = await db.select().from(users).where(eq(users.email, normalizedEmail)).limit(1);
     if (!user || !user.active) {
       return genericResponse();
     }
@@ -534,7 +554,10 @@ router.post("/v1/auth/change-password", requireAuth, async (req, res) => {
     }
 
     const newHash = await bcrypt.hash(new_password, 12);
-    await db.update(users).set({ passwordHash: newHash, updatedAt: new Date() }).where(eq(users.id, userId));
+    await db.transaction(async (tx) => {
+      await tx.update(users).set({ passwordHash: newHash, updatedAt: new Date() }).where(eq(users.id, userId));
+      await tx.update(refreshTokens).set({ revokedAt: new Date() }).where(and(eq(refreshTokens.userId, userId), isNull(refreshTokens.revokedAt)));
+    });
 
     res.json({ success: true, message: "Password changed successfully", data: null });
   } catch (err) {

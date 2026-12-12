@@ -40,7 +40,8 @@ let crestDataUrlCache: string | null = null;
 let lastLogoUrl: string | null = null;
 
 async function loadCrestDataUrl(customLogoUrl?: string | null): Promise<string | null> {
-  const targetUrl = customLogoUrl || `${import.meta.env.BASE_URL ?? "/"}agencies/pngica.svg`;
+  if (!customLogoUrl || !customLogoUrl.trim()) return null;
+  const targetUrl = customLogoUrl.trim();
   if (crestDataUrlCache && lastLogoUrl === targetUrl) return crestDataUrlCache;
   try {
     const res = await fetch(targetUrl);
@@ -406,7 +407,8 @@ export default function Reports() {
       if (items.length === 0) { toast({ title: "No assets found" }); return; }
 
       const doc = await buildAssetRegisterPdf(items);
-      doc.save("ICSA_Asset_Register.pdf");
+      const safePrefix = (organization.shortCode || "ORG").replace(/[^A-Za-z0-9_-]/g, "");
+      doc.save(`${safePrefix}_Asset_Register.pdf`);
       toast({ title: "PDF exported", description: `${items.length} assets` });
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : "Export failed";

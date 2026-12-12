@@ -41,6 +41,47 @@ function facilityPrefix(districtName: string): string {
 }
 
 export async function autoSeedIfEmpty(): Promise<void> {
+  const seedMode = (process.env.SEED_MODE || "demo").trim().toLowerCase();
+
+  // Ensure additive columns exist non-destructively across all modes
+  try {
+    await db.execute(sql`ALTER TABLE asset_categories ADD COLUMN IF NOT EXISTS industry varchar(100);`);
+    await db.execute(sql`ALTER TABLE audit_sessions ADD COLUMN IF NOT EXISTS agency_id uuid REFERENCES agencies(id);`);
+    await db.execute(sql`ALTER TABLE organization_settings ADD COLUMN IF NOT EXISTS agency_id uuid REFERENCES agencies(id);`);
+    await db.execute(sql`ALTER TABLE organization_settings ADD COLUMN IF NOT EXISTS country_code varchar(50) DEFAULT 'GLOBAL';`);
+    await db.execute(sql`ALTER TABLE organization_settings ADD COLUMN IF NOT EXISTS country_name varchar(255) DEFAULT 'International';`);
+    await db.execute(sql`ALTER TABLE organization_settings ADD COLUMN IF NOT EXISTS default_latitude varchar(50);`);
+    await db.execute(sql`ALTER TABLE organization_settings ADD COLUMN IF NOT EXISTS default_longitude varchar(50);`);
+    await db.execute(sql`ALTER TABLE organization_settings ADD COLUMN IF NOT EXISTS default_zoom varchar(10) DEFAULT '6';`);
+    await db.execute(sql`ALTER TABLE organization_settings ADD COLUMN IF NOT EXISTS contact_email varchar(255);`);
+    await db.execute(sql`ALTER TABLE organization_settings ADD COLUMN IF NOT EXISTS support_email varchar(255);`);
+    await db.execute(sql`ALTER TABLE organization_settings ADD COLUMN IF NOT EXISTS contact_phone varchar(100);`);
+    await db.execute(sql`ALTER TABLE organization_settings ADD COLUMN IF NOT EXISTS website_url varchar(255);`);
+    await db.execute(sql`ALTER TABLE organization_settings ADD COLUMN IF NOT EXISTS address text;`);
+    await db.execute(sql`ALTER TABLE organization_settings ADD COLUMN IF NOT EXISTS registration_number varchar(120);`);
+    await db.execute(sql`ALTER TABLE organization_settings ADD COLUMN IF NOT EXISTS footer_text varchar(255);`);
+    await db.execute(sql`ALTER TABLE organization_settings ADD COLUMN IF NOT EXISTS timezone varchar(100) DEFAULT 'UTC';`);
+    await db.execute(sql`ALTER TABLE organization_settings ADD COLUMN IF NOT EXISTS date_format varchar(30) DEFAULT 'YYYY-MM-DD';`);
+    await db.execute(sql`ALTER TABLE organization_settings ADD COLUMN IF NOT EXISTS fiscal_year_start_month varchar(10) DEFAULT '1';`);
+    await db.execute(sql`ALTER TABLE organization_settings ADD COLUMN IF NOT EXISTS asset_tag_prefix varchar(30) DEFAULT 'AST';`);
+    await db.execute(sql`ALTER TABLE organization_settings ADD COLUMN IF NOT EXISTS default_depreciation_method varchar(50) DEFAULT 'straight_line';`);
+    await db.execute(sql`ALTER TABLE organization_settings ADD COLUMN IF NOT EXISTS warranty_alert_days varchar(10) DEFAULT '30';`);
+    await db.execute(sql`ALTER TABLE organization_settings ADD COLUMN IF NOT EXISTS public_qr_enabled boolean NOT NULL DEFAULT true;`);
+    await db.execute(sql`ALTER TABLE organization_settings ADD COLUMN IF NOT EXISTS enabled_modules jsonb DEFAULT '{"assets":true,"stock":true,"maintenance":true,"audit":true,"purchaseRequests":true,"gis":true,"reports":true,"publicQr":true}'::jsonb;`);
+  } catch (err) {
+    logger.warn({ err }, "Auto-seed: could not ensure additive columns on tables");
+  }
+
+  if (seedMode === "none") {
+    logger.info("Auto-seed: SEED_MODE=none — skipping automatic seeding");
+    return;
+  }
+
+  if (seedMode === "minimal") {
+    await seedMinimalStarter();
+    return;
+  }
+
   const usersExist = (await db.select().from(users).limit(1)).length > 0;
   const agenciesExist = (await db.select().from(agencies).limit(1)).length > 0;
 
@@ -54,16 +95,7 @@ export async function autoSeedIfEmpty(): Promise<void> {
     await seedAgencies();
   }
 
-  // Ensure additive column exists non-destructively
   try {
-    await db.execute(sql`ALTER TABLE asset_categories ADD COLUMN IF NOT EXISTS industry varchar(100);`);
-    await db.execute(sql`ALTER TABLE audit_sessions ADD COLUMN IF NOT EXISTS agency_id uuid REFERENCES agencies(id);`);
-    await db.execute(sql`ALTER TABLE organization_settings ADD COLUMN IF NOT EXISTS agency_id uuid REFERENCES agencies(id);`);
-    await db.execute(sql`ALTER TABLE organization_settings ADD COLUMN IF NOT EXISTS country_code varchar(50) DEFAULT 'PNG';`);
-    await db.execute(sql`ALTER TABLE organization_settings ADD COLUMN IF NOT EXISTS country_name varchar(255) DEFAULT 'Papua New Guinea';`);
-    await db.execute(sql`ALTER TABLE organization_settings ADD COLUMN IF NOT EXISTS default_latitude varchar(50);`);
-    await db.execute(sql`ALTER TABLE organization_settings ADD COLUMN IF NOT EXISTS default_longitude varchar(50);`);
-    await db.execute(sql`ALTER TABLE organization_settings ADD COLUMN IF NOT EXISTS default_zoom varchar(10) DEFAULT '6';`);
     // Backfill legacy audit sessions to PNGICA agency if agency_id is null
     await db.execute(sql`
       UPDATE audit_sessions 
@@ -71,7 +103,7 @@ export async function autoSeedIfEmpty(): Promise<void> {
       WHERE agency_id IS NULL;
     `);
   } catch (err) {
-    logger.warn({ err }, "Auto-seed: could not ensure additive columns on tables");
+    logger.warn({ err }, "Auto-seed: could not backfill legacy audit sessions");
   }
 
   // Idempotent — these check for existing rows themselves
@@ -94,6 +126,61 @@ export async function autoSeedIfEmpty(): Promise<void> {
   } else {
     logger.info("Auto-seed: complete. Default password: Admin1234!");
   }
+}
+
+async function seedMinimalStarter(): Promise<void> {
+  // 1. Seed standard RBAC roles idempotently
+  const roleData = [
+    { roleName: "Super Admin",               description: "Full platform access",              scopeLevel: "national"   as const },
+    { roleName: "National Asset Controller", description: "Read/write across all units",       scopeLevel: "national"   as const },
+    { roleName: "National Auditor",          description: "Read-only across all data",         scopeLevel: "national"   as const },
+    { roleName: "Agency Admin",              description: "Full access within organization",   scopeLevel: "agency"     as const },
+    { roleName: "Agency Asset Officer",      description: "Create/edit assets in organization",scopeLevel: "agency"     as const },
+    { roleName: "Agency Viewer",             description: "Read-only within organization",     scopeLevel: "agency"     as const },
+    { roleName: "Provincial Admin",          description: "Full access within top-level unit", scopeLevel: "provincial" as const },
+    { roleName: "Provincial Asset Officer",  description: "Create/edit assets in unit",        scopeLevel: "provincial" as const },
+    { roleName: "Provincial Viewer",         description: "Read-only within unit",             scopeLevel: "provincial" as const },
+  ];
+  let superAdminRoleId: string | null = null;
+  for (const r of roleData) {
+    const [row] = await db.insert(roles).values(r)
+      .onConflictDoUpdate({ target: roles.roleName, set: { description: r.description } })
+      .returning();
+    if (r.roleName === "Super Admin") superAdminRoleId = row.id;
+  }
+
+  // 2. Ensure at least one default tenant exists
+  const existingTenants = await db.select().from(tenants).limit(1);
+  if (existingTenants.length === 0) {
+    await db.insert(tenants).values({ name: "Primary Organization", code: "ORG" }).onConflictDoNothing();
+  }
+
+  // 3. Ensure an initial Super Admin account exists if the users table is empty
+  const existingUsers = await db.select({ id: users.id }).from(users).limit(1);
+  if (existingUsers.length === 0 && superAdminRoleId) {
+    const adminEmail = (process.env.INITIAL_ADMIN_EMAIL || "admin@organization.local").trim().toLowerCase();
+    const adminPassword = process.env.INITIAL_ADMIN_PASSWORD || DEFAULT_PASSWORD;
+    const adminName = process.env.INITIAL_ADMIN_NAME || "System Administrator";
+    const passwordHash = await bcrypt.hash(adminPassword, HASH_ROUNDS);
+    const [admin] = await db.insert(users).values({
+      email: adminEmail,
+      passwordHash,
+      fullName: adminName,
+      jobTitle: "System Administrator",
+      department: "Administration",
+      active: true,
+    }).onConflictDoNothing().returning({ id: users.id });
+
+    if (admin) {
+      await db.insert(userRoles).values({ userId: admin.id, roleId: superAdminRoleId }).onConflictDoNothing();
+      await db.insert(userScope).values({ userId: admin.id }).onConflictDoNothing();
+      logger.info({ email: adminEmail }, "Auto-seed (minimal): initial Super Admin created");
+    }
+  }
+
+  // 4. Seed multi-industry standard asset categories (idempotent)
+  await seedMultiIndustryCategories();
+  logger.info("Auto-seed (minimal): starter roles, admin, and categories ready");
 }
 
 async function seedAgencyAssets(): Promise<void> {

@@ -1,6 +1,6 @@
 import { Router } from "express";
 import { sql, eq, desc } from "drizzle-orm";
-import { db, activityLogs } from "@workspace/db";
+import { db, activityLogs, organizationSettings } from "@workspace/db";
 import { requireAuth } from "../lib/auth";
 
 const router = Router();
@@ -82,6 +82,22 @@ router.get("/v1/system/status", requireAuth, async (req, res) => {
   }
 
   const env = process.env.NODE_ENV ?? "development";
+
+  let orgName = "Organization";
+  let supportEmail: string | null = null;
+  try {
+    const agencyId = req.user.agencyId;
+    const [orgRow] = agencyId
+      ? await db.select().from(organizationSettings).where(eq(organizationSettings.agencyId, agencyId)).limit(1)
+      : await db.select().from(organizationSettings).orderBy(desc(organizationSettings.updatedAt)).limit(1);
+    if (orgRow) {
+      orgName = orgRow.organizationName || orgName;
+      supportEmail = orgRow.supportEmail || orgRow.contactEmail || null;
+    }
+  } catch {
+    // Non-fatal fallback
+  }
+
   res.json({
     success: true,
     message: "System status",
@@ -117,9 +133,9 @@ router.get("/v1/system/status", requireAuth, async (req, res) => {
           "7. Conduct post-incident review and document root cause.",
         ],
         contacts: [
-          "Director General — PNG ICA",
-          "ICT Manager — PNG ICA",
-          "Database and hosting provider support",
+          `System Administrator — ${orgName}`,
+          ...(supportEmail ? [`IT Support — ${supportEmail}`] : [`ICT Support — ${orgName}`]),
+          "Database and hosting operator support",
         ],
       },
       monitoring: {

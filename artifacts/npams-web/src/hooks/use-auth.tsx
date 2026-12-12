@@ -141,6 +141,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       localStorage.removeItem("npams_token");
       localStorage.removeItem("npams_refresh");
       localStorage.removeItem("npams_user");
+      localStorage.removeItem("npams_active_agency_id");
       clearBranding();
       setState({ isAuthenticated: false, user: null, isLoading: false });
       setLocation("/login");

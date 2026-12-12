@@ -61,9 +61,15 @@ export function LogoUploaderField({
         });
 
         if (res.ok && res.data?.uploadURL) {
+          const token = localStorage.getItem("npams_token");
+          const isLocalUpload = res.data.uploadURL.startsWith("/api/");
           const uploadRes = await fetch(res.data.uploadURL, {
             method: "PUT",
-            headers: { "Content-Type": file.type },
+            headers: {
+              "Content-Type": file.type,
+              "x-file-name": file.name,
+              ...(isLocalUpload && token ? { Authorization: `Bearer ${token}` } : {}),
+            },
             body: file,
           });
 

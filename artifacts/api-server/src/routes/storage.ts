@@ -8,9 +8,24 @@ import {
   saveLocalUpload,
   usesLocalObjectStorage,
 } from "../lib/localObjectStorage";
+import { requireAuth } from "../lib/auth";
 
 const router: IRouter = Router();
 const objectStorageService = new ObjectStorageService();
+
+const ALLOWED_UPLOAD_MIME_PREFIXES = ["image/png", "image/jpeg", "image/webp", "image/gif", "image/x-icon", "image/vnd.microsoft.icon", "application/pdf", "text/csv", "application/vnd.openxmlformats-officedocument.", "application/vnd.ms-excel"];
+const BLOCKED_EXTENSIONS = /\.(exe|bat|cmd|sh|ps1|msi|dll|js|mjs|cjs|php|py|rb|html|htm|xhtml)$/i;
+const INLINE_SAFE_IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/webp", "image/gif", "image/x-icon", "image/vnd.microsoft.icon"]);
+
+function isAllowedUpload(name: string, contentType?: string): boolean {
+  if (BLOCKED_EXTENSIONS.test(name.trim())) return false;
+  if (!contentType) return true;
+  const ct = contentType.toLowerCase().split(";")[0].trim();
+  if (ct === "image/svg+xml" || ct === "text/html" || ct === "application/javascript" || ct === "text/javascript") {
+    return false;
+  }
+  return ALLOWED_UPLOAD_MIME_PREFIXES.some((prefix) => ct.startsWith(prefix)) || ct === "application/octet-stream";
+}
 
 /**
  * POST /storage/uploads/request-url
@@ -19,10 +34,20 @@ const objectStorageService = new ObjectStorageService();
  * The client sends JSON metadata (name, size, contentType) — NOT the file.
  * Then uploads the file directly to the returned presigned URL.
  */
-router.post("/storage/uploads/request-url", async (req: Request, res: Response) => {
+router.post("/storage/uploads/request-url", requireAuth, async (req: Request, res: Response) => {
   const { name, size, contentType } = req.body ?? {};
   if (!name || typeof name !== "string") {
     res.status(400).json({ error: "Missing or invalid required fields" });
+    return;
+  }
+
+  if (!isAllowedUpload(name, typeof contentType === "string" ? contentType : undefined)) {
+    res.status(400).json({ error: "File type not permitted for upload" });
+    return;
+  }
+
+  if (typeof size === "number" && size > 50 * 1024 * 1024) {
+    res.status(400).json({ error: "File size exceeds 50MB limit" });
     return;
   }
 
@@ -49,6 +74,7 @@ router.post("/storage/uploads/request-url", async (req: Request, res: Response) 
 
 router.put(
   "/storage/uploads/:objectId",
+  requireAuth,
   express.raw({ type: () => true, limit: process.env.MAX_UPLOAD_SIZE || "50mb" }),
   async (req: Request, res: Response) => {
     if (!usesLocalObjectStorage()) {
@@ -61,13 +87,20 @@ router.put(
       return;
     }
 
+    const contentType = req.get("content-type") || undefined;
+    const originalName = req.get("x-file-name") || "upload.bin";
+    if (!isAllowedUpload(originalName, contentType)) {
+      res.status(400).json({ error: "File type not permitted for upload" });
+      return;
+    }
+
     try {
       const rawObjectId = req.params.objectId;
       const objectId = Array.isArray(rawObjectId) ? rawObjectId[0] : rawObjectId;
       await saveLocalUpload({
         objectId,
         body: req.body,
-        contentType: req.get("content-type") || undefined,
+        contentType,
         originalName: req.get("x-file-name") || undefined,
       });
       res.status(201).end();
@@ -126,7 +159,13 @@ router.get("/storage/objects/*path", async (req: Request, res: Response) => {
 
     if (usesLocalObjectStorage()) {
       const localObject = await openLocalObject(wildcardPath);
-      res.setHeader("Content-Type", localObject.contentType);
+      const safeType = localObject.contentType.toLowerCase().split(";")[0].trim();
+      const isInlineImage = INLINE_SAFE_IMAGE_TYPES.has(safeType);
+      res.setHeader("X-Content-Type-Options", "nosniff");
+      res.setHeader("Content-Type", isInlineImage ? safeType : "application/octet-stream");
+      if (!isInlineImage) {
+        res.setHeader("Content-Disposition", "attachment");
+      }
       res.setHeader("Content-Length", String(localObject.size));
       res.setHeader("Cache-Control", "private, max-age=3600");
       localObject.stream.pipe(res);

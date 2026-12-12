@@ -432,8 +432,8 @@ router.post("/v1/onboarding/country", requireAuth, async (req, res) => {
 // Enterprise / Ministry / Agency onboarding logic
 router.post("/v1/onboarding/organization", requireAuth, async (req, res) => {
   try {
-    if (req.user?.roleName !== "Super Admin" && req.user?.roleName !== "Agency Admin") {
-      res.status(403).json({ success: false, message: "Administrative privileges required to onboard an organization" });
+    if (req.user?.roleName !== "Super Admin") {
+      res.status(403).json({ success: false, message: "Super Admin privileges required to onboard an organization" });
       return;
     }
 

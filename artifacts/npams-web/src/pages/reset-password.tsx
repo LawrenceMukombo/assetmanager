@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { useLocation } from "wouter";
+import { useOrganization } from "@/context/organization-context";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -16,6 +17,7 @@ interface ValidationState {
 
 export default function ResetPassword() {
   const [, setLocation] = useLocation();
+  const { organization } = useOrganization();
   const { toast } = useToast();
   const params = new URLSearchParams(window.location.search);
   const token = params.get("token") ?? "";
@@ -107,7 +109,7 @@ export default function ResetPassword() {
             <ShieldCheck className="w-6 h-6" />
           </div>
           <h1 className="text-xl font-semibold tracking-tight">Reset your password</h1>
-          <p className="text-sm text-muted-foreground mt-1">ICSA account recovery</p>
+          <p className="text-sm text-muted-foreground mt-1">{organization.organizationName} account recovery</p>
         </div>
 
         <div className="px-8 py-7 space-y-5">
