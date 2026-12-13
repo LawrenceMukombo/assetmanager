@@ -18,7 +18,8 @@ import { Textarea } from "@/components/ui/textarea";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter, DialogDescription } from "@/components/ui/dialog";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Badge } from "@/components/ui/badge";
-import { Pencil, Plus, Trash2, X, MapPin, Users, Ruler, Building2, Phone, Mail, Navigation, Upload, Download, Search } from "lucide-react";
+import { Pencil, Plus, Trash2, X, MapPin, Users, Ruler, Building2, Phone, Mail, Navigation, Upload, Download, Search, Globe, Sparkles, Loader2 } from "lucide-react";
+import Papa from "papaparse";
 import { PageHeader } from "@/components/layout/page-header";
 import { useToast } from "@/hooks/use-toast";
 import { apiFetchJson } from "@/lib/api-fetch";
@@ -89,8 +90,6 @@ const FACILITY_TYPES = [
   "Other",
 ];
 
-const PNG_REGIONS = ["Highlands", "Momase", "Islands", "Southern", "National Capital District"];
-
 function fmt(n: number | null | undefined): string {
   if (n == null) return "—";
   return n.toLocaleString();
@@ -107,12 +106,22 @@ export default function Locations() {
   const [selectedDistrict, setSelectedDistrict] = useState<string>("");
   const [saving, setSaving] = useState(false);
 
-  // Province edit state
+  // Province add / edit / delete state
   const [editProvince, setEditProvince] = useState<Province | null>(null);
   const [editProvinceForm, setEditProvinceForm] = useState({
     flagUrl: "", themeAccentColor: "", flagColors: [] as string[],
     provinceName: "", region: "", capitalCity: "", population: "", areaKm2: "", description: "",
   });
+  const [showAddProvince, setShowAddProvince] = useState(false);
+  const [addProvinceForm, setAddProvinceForm] = useState({
+    provinceName: "", provinceCode: "", region: "", capitalCity: "", population: "", areaKm2: "", description: "",
+  });
+  const [deleteProvince, setDeleteProvince] = useState<Province | null>(null);
+
+  // Country preset population & hierarchy CSV import states
+  const [populatingCountry, setPopulatingCountry] = useState(false);
+  const [showHierarchyUpload, setShowHierarchyUpload] = useState(false);
+  const [hierarchyUploading, setHierarchyUploading] = useState(false);
 
   // District states
   const [editDistrict, setEditDistrict] = useState<District | null>(null);
@@ -159,7 +168,10 @@ export default function Locations() {
   const { toast } = useToast();
   const queryClient = useQueryClient();
 
-  const isSuperAdmin = user?.role === "Super Admin";
+  const isSuperAdmin =
+    user?.role === "Super Admin" ||
+    user?.role === "Agency Admin" ||
+    user?.role === "National Asset Controller";
 
   const { data: provincesData, isLoading: pLoading } = useGetProvinces({ query: { queryKey: getGetProvincesQueryKey() } });
   const { data: districtsData, isLoading: dLoading } = useGetDistrictsByProvince(selectedProvince, {
@@ -476,6 +488,120 @@ export default function Locations() {
     }
   };
 
+  const handleAddProvince = async () => {
+    if (!addProvinceForm.provinceName.trim()) return;
+    setSaving(true);
+    const result = await apiFetchJson("/api/v1/locations/provinces", {
+      method: "POST",
+      body: JSON.stringify({
+        provinceName: addProvinceForm.provinceName.trim(),
+        provinceCode: addProvinceForm.provinceCode.trim() || undefined,
+        region: addProvinceForm.region.trim() || null,
+        capitalCity: addProvinceForm.capitalCity.trim() || null,
+        population: addProvinceForm.population ? parseInt(addProvinceForm.population) : null,
+        areaKm2: addProvinceForm.areaKm2 || null,
+        description: addProvinceForm.description.trim() || null,
+      }),
+    });
+    setSaving(false);
+    if (result.ok) {
+      toast({ title: `${hierarchy.level1} created` });
+      setShowAddProvince(false);
+      setAddProvinceForm({ provinceName: "", provinceCode: "", region: "", capitalCity: "", population: "", areaKm2: "", description: "" });
+      queryClient.invalidateQueries({ queryKey: getGetProvincesQueryKey() });
+    } else {
+      toast({ variant: "destructive", title: "Error", description: result.message });
+    }
+  };
+
+  const handleDeleteProvince = async () => {
+    if (!deleteProvince?.id) return;
+    setSaving(true);
+    const result = await apiFetchJson(`/api/v1/locations/provinces/${deleteProvince.id}`, { method: "DELETE" });
+    setSaving(false);
+    if (result.ok) {
+      toast({ title: `${hierarchy.level1} deleted` });
+      if (selectedProvince === deleteProvince.id) {
+        setSelectedProvince("");
+        setSelectedDistrict("");
+      }
+      setDeleteProvince(null);
+      queryClient.invalidateQueries({ queryKey: getGetProvincesQueryKey() });
+    } else {
+      toast({ variant: "destructive", title: "Cannot delete", description: result.message });
+    }
+  };
+
+  const handlePopulateCountry = async () => {
+    setPopulatingCountry(true);
+    const result = await apiFetchJson<{ provincesCreated: number; districtsCreated: number }>(
+      "/api/v1/locations/populate-country",
+      {
+        method: "POST",
+        body: JSON.stringify({ countryCode: organization.countryCode || undefined }),
+      },
+    );
+    setPopulatingCountry(false);
+    if (result.ok) {
+      toast({ title: "Country Locations Populated", description: result.message });
+      queryClient.invalidateQueries({ queryKey: getGetProvincesQueryKey() });
+      if (selectedProvince) {
+        queryClient.invalidateQueries({ queryKey: getGetDistrictsByProvinceQueryKey(selectedProvince) });
+      }
+    } else {
+      toast({ variant: "destructive", title: "Populate Failed", description: result.message });
+    }
+  };
+
+  const handleDownloadHierarchyTemplate = () => {
+    const headers = ["region", "province_name", "province_code", "capital_city", "district_name", "district_code", "facility_name", "facility_type"];
+    const sampleRows = [
+      ["Central", "Central Province", "CEN", "Main City", "Central District", "CEN-01", "Central Headquarters", "Headquarters"],
+      ["Northern", "Northern Province", "NOR", "North City", "North District", "NOR-01", "Northern Regional Office", "Regional Office / Hub"],
+    ];
+    exportToCsv(`${(organization.countryCode || "country").toLowerCase()}_locations_template.csv`, headers, sampleRows);
+  };
+
+  const handleHierarchyCsvUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setHierarchyUploading(true);
+    Papa.parse(file, {
+      header: true,
+      skipEmptyLines: true,
+      complete: async (parsed) => {
+        try {
+          const rows = (parsed.data as Record<string, unknown>[]).filter((r) => Object.values(r).some((v) => String(v ?? "").trim() !== ""));
+          if (rows.length === 0) {
+            toast({ variant: "destructive", title: "Empty CSV", description: "No valid rows found in the uploaded file." });
+            return;
+          }
+          const res = await apiFetchJson("/api/v1/locations/hierarchy/bulk", {
+            method: "POST",
+            body: JSON.stringify({ items: rows }),
+          });
+          if (res.ok) {
+            toast({ title: "Hierarchy Imported", description: res.message });
+            setShowHierarchyUpload(false);
+            queryClient.invalidateQueries({ queryKey: getGetProvincesQueryKey() });
+            if (selectedProvince) {
+              queryClient.invalidateQueries({ queryKey: getGetDistrictsByProvinceQueryKey(selectedProvince) });
+            }
+          } else {
+            toast({ variant: "destructive", title: "Import Failed", description: res.message });
+          }
+        } finally {
+          setHierarchyUploading(false);
+          e.target.value = "";
+        }
+      },
+      error: () => {
+        setHierarchyUploading(false);
+        toast({ variant: "destructive", title: "CSV Parse Error", description: "Could not read the selected CSV file." });
+      },
+    });
+  };
+
   return (
     <div className="space-y-6">
       <PageHeader
@@ -484,12 +610,29 @@ export default function Locations() {
         subtitle={<>Manage {hierarchy.level1Plural.toLowerCase()}, {hierarchy.level2Plural.toLowerCase()}, and {hierarchy.level3Plural.toLowerCase()} for {organization.organizationName}.{isSuperAdmin ? " As Administrator you can create, edit, and delete records." : ""}</>}
         breadcrumbs={[{ label: "Locations" }]}
         actions={
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            {organization.countryName && (
+              <Badge variant="outline" className="h-9 px-3 gap-1.5 text-xs font-medium">
+                <Globe className="w-3.5 h-3.5 text-primary" />
+                {organization.countryName} ({organization.countryCode || "GLOBAL"})
+              </Badge>
+            )}
+            {isSuperAdmin && (
+              <>
+                <Button variant="outline" onClick={handlePopulateCountry} disabled={populatingCountry}>
+                  {populatingCountry ? <Loader2 className="w-4 h-4 mr-1.5 animate-spin" /> : <Sparkles className="w-4 h-4 mr-1.5" />}
+                  Populate Country
+                </Button>
+                <Button variant="outline" onClick={() => setShowHierarchyUpload(true)}>
+                  <Upload className="w-4 h-4 mr-1.5" /> Import Hierarchy CSV
+                </Button>
+              </>
+            )}
             <Button variant="outline" onClick={() => setIsBulkUploadOpen(true)}>
-              <Upload className="w-4 h-4 mr-1.5" /> Batch Upload
+              <Upload className="w-4 h-4 mr-1.5" /> Batch Upload {hierarchy.level3Plural}
             </Button>
             <Button variant="outline" onClick={handleExportFacilities} disabled={filteredFacilities.length === 0}>
-              <Download className="w-4 h-4 mr-1.5" /> Export Facilities
+              <Download className="w-4 h-4 mr-1.5" /> Export {hierarchy.level3Plural}
             </Button>
           </div>
         }
@@ -505,7 +648,14 @@ export default function Locations() {
         {/* ── PROVINCES TAB ── */}
         <TabsContent value="provinces" className="mt-6">
           <Card>
-            <CardHeader><CardTitle>All {hierarchy.level1Plural} ({provincesData?.data?.length ?? 0})</CardTitle></CardHeader>
+            <CardHeader className="flex flex-row items-center justify-between gap-2 space-y-0">
+              <CardTitle>All {hierarchy.level1Plural} ({provincesData?.data?.length ?? 0})</CardTitle>
+              {isSuperAdmin && (
+                <Button size="sm" onClick={() => setShowAddProvince(true)}>
+                  <Plus className="w-4 h-4 mr-1.5" /> Add {hierarchy.level1}
+                </Button>
+              )}
+            </CardHeader>
             <CardContent className="p-0">
               <div className="overflow-x-auto">
                 <Table>
@@ -556,9 +706,20 @@ export default function Locations() {
                           </TableCell>
                           {isSuperAdmin && (
                             <TableCell onClick={e => e.stopPropagation()}>
-                              <Button variant="ghost" size="sm" onClick={() => openEditProvince(p)}>
-                                <Pencil className="w-3 h-3 mr-1" /> Edit
-                              </Button>
+                              <div className="flex items-center gap-1 justify-end">
+                                <Button variant="ghost" size="sm" onClick={() => openEditProvince(p)}>
+                                  <Pencil className="w-3 h-3 mr-1" /> Edit
+                                </Button>
+                                <Button
+                                  variant="ghost"
+                                  size="sm"
+                                  className="text-destructive hover:text-destructive"
+                                  onClick={() => setDeleteProvince(p)}
+                                  title={`Delete ${hierarchy.level1}`}
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </Button>
+                              </div>
                             </TableCell>
                           )}
                         </TableRow>
@@ -856,14 +1017,12 @@ export default function Locations() {
                   <Input value={editProvinceForm.provinceName} onChange={e => setEditProvinceForm(f => ({ ...f, provinceName: e.target.value }))} />
                 </div>
                 <div className="space-y-1">
-                  <Label>Region / Division</Label>
-                  <Select value={editProvinceForm.region || "_none"} onValueChange={v => setEditProvinceForm(f => ({ ...f, region: v === "_none" ? "" : v }))}>
-                    <SelectTrigger><SelectValue placeholder="Select region" /></SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="_none">— None —</SelectItem>
-                      {PNG_REGIONS.map(r => <SelectItem key={r} value={r}>{r}</SelectItem>)}
-                    </SelectContent>
-                  </Select>
+                  <Label>Region / Group</Label>
+                  <Input
+                    placeholder="e.g. Northern, Southern, Central, Eastern"
+                    value={editProvinceForm.region}
+                    onChange={e => setEditProvinceForm(f => ({ ...f, region: e.target.value }))}
+                  />
                 </div>
                 <div className="space-y-1">
                   <Label>Capital / Main City</Label>
@@ -1017,6 +1176,140 @@ export default function Locations() {
             <DialogFooter>
               <Button variant="outline" onClick={() => setDeleteFacility(null)}>Cancel</Button>
               <Button variant="destructive" onClick={handleDeleteFacility} disabled={saving}>{saving ? "Deleting…" : "Delete"}</Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
+      )}
+
+      {/* Add Province (Level 1) */}
+      {isSuperAdmin && showAddProvince && (
+        <Dialog open onOpenChange={open => { if (!open) setShowAddProvince(false); }}>
+          <DialogContent className="max-w-lg">
+            <DialogHeader>
+              <DialogTitle>Add {hierarchy.level1}</DialogTitle>
+              <DialogDescription>
+                Add a new {hierarchy.level1.toLowerCase()} for {organization.countryName || organization.organizationName}.
+              </DialogDescription>
+            </DialogHeader>
+            <div className="grid grid-cols-2 gap-4 py-2">
+              <div className="col-span-2 space-y-1">
+                <Label>{hierarchy.level1} Name <span className="text-destructive">*</span></Label>
+                <Input
+                  placeholder={`e.g. Lusaka ${hierarchy.level1}`}
+                  value={addProvinceForm.provinceName}
+                  onChange={e => setAddProvinceForm(f => ({ ...f, provinceName: e.target.value }))}
+                />
+              </div>
+              <div className="space-y-1">
+                <Label>Code</Label>
+                <Input
+                  placeholder="e.g. LSK"
+                  value={addProvinceForm.provinceCode}
+                  onChange={e => setAddProvinceForm(f => ({ ...f, provinceCode: e.target.value.toUpperCase() }))}
+                />
+              </div>
+              <div className="space-y-1">
+                <Label>Region / Group</Label>
+                <Input
+                  placeholder="e.g. Central, Northern"
+                  value={addProvinceForm.region}
+                  onChange={e => setAddProvinceForm(f => ({ ...f, region: e.target.value }))}
+                />
+              </div>
+              <div className="space-y-1">
+                <Label>Capital / Hub</Label>
+                <Input
+                  placeholder="e.g. Lusaka"
+                  value={addProvinceForm.capitalCity}
+                  onChange={e => setAddProvinceForm(f => ({ ...f, capitalCity: e.target.value }))}
+                />
+              </div>
+              <div className="space-y-1">
+                <Label>Population</Label>
+                <Input
+                  type="number"
+                  placeholder="Optional"
+                  value={addProvinceForm.population}
+                  onChange={e => setAddProvinceForm(f => ({ ...f, population: e.target.value }))}
+                />
+              </div>
+              <div className="col-span-2 space-y-1">
+                <Label>Description</Label>
+                <Textarea
+                  rows={2}
+                  value={addProvinceForm.description}
+                  onChange={e => setAddProvinceForm(f => ({ ...f, description: e.target.value }))}
+                />
+              </div>
+            </div>
+            <DialogFooter>
+              <Button variant="outline" onClick={() => setShowAddProvince(false)}>Cancel</Button>
+              <Button onClick={handleAddProvince} disabled={saving || !addProvinceForm.provinceName.trim()}>
+                {saving ? "Creating..." : `Create ${hierarchy.level1}`}
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
+      )}
+
+      {/* Delete Province (Level 1) Confirmation */}
+      {isSuperAdmin && deleteProvince && (
+        <Dialog open onOpenChange={open => { if (!open) setDeleteProvince(null); }}>
+          <DialogContent className="max-w-md">
+            <DialogHeader>
+              <DialogTitle>Delete {hierarchy.level1}</DialogTitle>
+              <DialogDescription>
+                Are you sure you want to delete <strong>{deleteProvince.provinceName}</strong>? Any child {hierarchy.level2Plural.toLowerCase()} or linked assets must be removed or reassigned first.
+              </DialogDescription>
+            </DialogHeader>
+            <DialogFooter>
+              <Button variant="outline" onClick={() => setDeleteProvince(null)}>Cancel</Button>
+              <Button variant="destructive" onClick={handleDeleteProvince} disabled={saving}>
+                {saving ? "Deleting..." : "Delete"}
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
+      )}
+
+      {/* Import Geographic Hierarchy CSV Modal */}
+      {isSuperAdmin && showHierarchyUpload && (
+        <Dialog open onOpenChange={open => { if (!open) setShowHierarchyUpload(false); }}>
+          <DialogContent className="max-w-lg">
+            <DialogHeader>
+              <DialogTitle>Import Regions, {hierarchy.level1Plural} &amp; {hierarchy.level2Plural}</DialogTitle>
+              <DialogDescription>
+                Upload a CSV file to populate locations exclusively for <strong>{organization.countryName || organization.organizationName}</strong> ({organization.countryCode || "GLOBAL"}).
+              </DialogDescription>
+            </DialogHeader>
+            <div className="space-y-4 py-2">
+              <div className="rounded-lg border bg-muted/30 p-3 text-xs space-y-1.5">
+                <p className="font-semibold">Supported CSV Columns:</p>
+                <p className="font-mono text-[11px] text-muted-foreground">
+                  region, province_name, province_code, capital_city, district_name, district_code, facility_name, facility_type
+                </p>
+                <Button type="button" variant="link" size="sm" className="h-auto p-0 text-xs" onClick={handleDownloadHierarchyTemplate}>
+                  <Download className="w-3.5 h-3.5 mr-1" /> Download sample CSV template
+                </Button>
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="hierarchy-csv-file">Select CSV File</Label>
+                <Input
+                  id="hierarchy-csv-file"
+                  type="file"
+                  accept=".csv,text/csv"
+                  onChange={handleHierarchyCsvUpload}
+                  disabled={hierarchyUploading}
+                />
+              </div>
+              {hierarchyUploading && (
+                <div className="flex items-center gap-2 text-xs text-muted-foreground">
+                  <Loader2 className="w-4 h-4 animate-spin" /> Importing geographic hierarchy...
+                </div>
+              )}
+            </div>
+            <DialogFooter>
+              <Button variant="outline" onClick={() => setShowHierarchyUpload(false)}>Close</Button>
             </DialogFooter>
           </DialogContent>
         </Dialog>

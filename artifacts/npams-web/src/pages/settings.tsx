@@ -19,6 +19,7 @@ import { useEffect, useState } from "react";
 import { Settings as SettingsIcon, Building2, Layers, DollarSign, Palette, Globe, Sliders, Mail } from "lucide-react";
 import { PageHeader } from "@/components/layout/page-header";
 import { LogoUploaderField, BrandColorPickerField } from "@/components/brand-fields";
+import { LicenseSettingsCard } from "@/components/license-settings-card";
 
 const profileSchema = z.object({
   full_name: z.string().min(1, "Name is required"),
@@ -1229,6 +1230,8 @@ export default function Settings() {
               </Form>
             </CardContent>
           </Card>
+
+          <LicenseSettingsCard />
 
           <Card>
             <CardHeader>

@@ -2,6 +2,7 @@ import { Router } from "express";
 import { eq, and, isNull, ilike, or, sql, desc, lte, gte, isNotNull, inArray } from "drizzle-orm";
 import { db, assets, assetCategories, provinces, districts, facilities, users, activityLogs, notifications, assetTransfers, agencies } from "@workspace/db";
 import { requireAuth, enforceScopeFilter, requireAssetAdmin, isWithinAssetScope } from "../lib/auth";
+import { checkLicenseQuota } from "../lib/licensing";
 
 const router = Router();
 
@@ -215,6 +216,12 @@ function orNull(v: unknown): null | string {
 
 router.post("/v1/assets", requireAuth, requireAssetAdmin, async (req, res) => {
   if (!req.user) return;
+
+  const quota = await checkLicenseQuota("assets");
+  if (!quota.allowed) {
+    res.status(402).json({ success: false, code: "LICENSE_QUOTA_EXCEEDED", message: quota.message, data: null });
+    return;
+  }
 
   const scopeLevel = req.user.scopeLevel;
   const userProvinceId = req.user.provinceId;

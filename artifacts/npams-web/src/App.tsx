@@ -7,8 +7,10 @@ import NotFound from "@/pages/not-found";
 import { AuthProvider, useAuth } from "@/hooks/use-auth";
 import { ProvinceBrandingProvider } from "@/hooks/use-province-branding";
 import { OrganizationProvider } from "@/context/organization-context";
+import { LicenseProvider, useLicense } from "@/context/license-context";
 import Login from "@/pages/login";
 import ResetPassword from "@/pages/reset-password";
+import ActivateLicense from "@/pages/activate-license";
 import { AppShell } from "@/components/layout/app-shell";
 
 import PublicAsset from "@/pages/public-asset";
@@ -130,17 +132,32 @@ function Router() {
   );
 }
 
+function LicenseGate({ children }: { children: ReactNode }) {
+  const { license, isLoading } = useLicense();
+  if (isLoading) {
+    return <div className="min-h-screen flex items-center justify-center">Loading...</div>;
+  }
+  if (license?.locked) {
+    return <ActivateLicense />;
+  }
+  return <>{children}</>;
+}
+
 function App() {
   return (
     <QueryClientProvider client={queryClient}>
       <TooltipProvider>
         <WouterRouter base={import.meta.env.BASE_URL.replace(/\/$/, "")}>
           <OrganizationProvider>
-            <ProvinceBrandingProvider>
-              <AuthProvider>
-                <Router />
-              </AuthProvider>
-            </ProvinceBrandingProvider>
+            <LicenseProvider>
+              <ProvinceBrandingProvider>
+                <AuthProvider>
+                  <LicenseGate>
+                    <Router />
+                  </LicenseGate>
+                </AuthProvider>
+              </ProvinceBrandingProvider>
+            </LicenseProvider>
           </OrganizationProvider>
         </WouterRouter>
         <Toaster />

@@ -1,6 +1,7 @@
 import { Router } from "express";
 import { eq, and, or, desc, gte, sql } from "drizzle-orm";
 import bcrypt from "bcryptjs";
+import { checkLicenseQuota } from "../lib/licensing";
 import {
   db,
   users,
@@ -370,6 +371,12 @@ router.get("/v1/users", requireAuth, async (req, res) => {
 
 router.post("/v1/users", requireAuth, requireUserAdmin, async (req, res) => {
   if (!req.user) return;
+
+  const quota = await checkLicenseQuota("users");
+  if (!quota.allowed) {
+    res.status(402).json({ success: false, code: "LICENSE_QUOTA_EXCEEDED", message: quota.message, data: null });
+    return;
+  }
 
   const { full_name, email, password, phone_number, department, job_title, gender, date_of_birth, role_id, province_id, district_id, facility_id } = req.body;
 

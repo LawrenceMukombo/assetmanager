@@ -13,6 +13,7 @@ import {
   activityLogs,
 } from "@workspace/db";
 import { requireAuth } from "../lib/auth";
+import { seedCountryLocationsForTenant } from "../lib/countryLocations";
 
 const router = Router();
 const HASH_ROUNDS = 10;
@@ -365,7 +366,15 @@ router.post("/v1/onboarding/country", requireAuth, async (req, res) => {
       settingsRow = created;
     }
 
-    // 3. Optional Country Admin User
+    // 3. Auto-populate regions, provinces & districts for this country tenant (strictly isolated)
+    let seededLocations = { provincesCreated: 0, districtsCreated: 0, presetFound: false };
+    try {
+      seededLocations = await seedCountryLocationsForTenant(tenantRow.id, cleanCode);
+    } catch (locErr) {
+      req.log.warn({ locErr, cleanCode }, "Non-fatal: could not auto-seed country locations");
+    }
+
+    // 4. Optional Country Admin User
     let createdAdmin: any = null;
     if (adminUser?.email && adminUser?.fullName) {
       const [existingUser] = await db
@@ -420,6 +429,7 @@ router.post("/v1/onboarding/country", requireAuth, async (req, res) => {
         tenant: tenantRow,
         settings: settingsRow,
         adminUser: createdAdmin,
+        seededLocations,
       },
     });
   } catch (err) {

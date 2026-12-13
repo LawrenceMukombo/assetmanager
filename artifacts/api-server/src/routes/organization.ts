@@ -11,6 +11,7 @@ import {
   stockItems,
 } from "@workspace/db";
 import { requireAuth } from "../lib/auth";
+import { checkLicenseQuota } from "../lib/licensing";
 
 const router = Router();
 
@@ -602,6 +603,12 @@ router.get("/v1/organizations", requireAuth, async (req, res) => {
 router.post("/v1/organizations", requireAuth, async (req, res) => {
   if (!req.user || req.user.roleName !== "Super Admin") {
     res.status(403).json({ success: false, message: "Super Admin role required to create organizations", data: null });
+    return;
+  }
+
+  const quota = await checkLicenseQuota("organizations");
+  if (!quota.allowed) {
+    res.status(402).json({ success: false, code: "LICENSE_QUOTA_EXCEEDED", message: quota.message, data: null });
     return;
   }
 

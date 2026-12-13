@@ -1,15 +1,129 @@
-import { Router } from "express";
+import { Router, type Request } from "express";
 import { eq, and, desc, sql, inArray, isNotNull } from "drizzle-orm";
-import { db, provinces, districts, facilities, assets, assetTransfers, users, userScope, agencies } from "@workspace/db";
+import {
+  db,
+  tenants,
+  provinces,
+  districts,
+  facilities,
+  assets,
+  assetTransfers,
+  userScope,
+  agencies,
+  organizationSettings,
+} from "@workspace/db";
 import { requireAuth } from "../lib/auth";
 import { ICA_PRESENCE_NAMES } from "../lib/icaPresence";
+import {
+  listAvailableCountryPresets,
+  seedCountryLocationsForTenant,
+} from "../lib/countryLocations";
 
 const router = Router();
 
+function canManageLocations(roleName?: string): boolean {
+  return roleName === "Super Admin" || roleName === "Agency Admin" || roleName === "National Asset Controller";
+}
+
+/**
+ * Resolves the active country/tenant scope for the current request so that
+ * every country/organization ONLY sees and modifies its own regions, provinces,
+ * districts, and facilities — preventing cross-country data leaks.
+ */
+async function resolveActiveTenantContext(req: Request): Promise<{
+  tenantId: string | null;
+  countryCode: string | null;
+  countryName: string | null;
+}> {
+  const user = req.user;
+  const activeAgencyId =
+    user?.agencyId ||
+    ((user?.roleName === "Super Admin" || user?.scopeLevel === "national") &&
+    typeof req.headers["x-active-agency-id"] === "string" &&
+    req.headers["x-active-agency-id"] !== "all"
+      ? req.headers["x-active-agency-id"]
+      : null);
+
+  let settingsRow:
+    | { tenantId: string | null; countryCode: string | null; countryName: string | null }
+    | undefined;
+  let agencyTenantId: string | null = null;
+
+  if (activeAgencyId) {
+    const [[ag], [orgSet]] = await Promise.all([
+      db.select({ tenantId: agencies.tenantId }).from(agencies).where(eq(agencies.id, activeAgencyId)).limit(1),
+      db
+        .select({
+          tenantId: organizationSettings.tenantId,
+          countryCode: organizationSettings.countryCode,
+          countryName: organizationSettings.countryName,
+        })
+        .from(organizationSettings)
+        .where(eq(organizationSettings.agencyId, activeAgencyId))
+        .orderBy(desc(organizationSettings.updatedAt))
+        .limit(1),
+    ]);
+    agencyTenantId = ag?.tenantId ?? null;
+    settingsRow = orgSet;
+  } else {
+    const [globalSet] = await db
+      .select({
+        tenantId: organizationSettings.tenantId,
+        countryCode: organizationSettings.countryCode,
+        countryName: organizationSettings.countryName,
+      })
+      .from(organizationSettings)
+      .where(sql`${organizationSettings.agencyId} IS NULL`)
+      .orderBy(desc(organizationSettings.updatedAt))
+      .limit(1);
+    settingsRow = globalSet;
+  }
+
+  const countryCode = settingsRow?.countryCode?.trim().toUpperCase() || null;
+  const countryName = settingsRow?.countryName?.trim() || null;
+
+  // If a specific country code is configured (e.g. ZMB, KEN, RWA, GHA, PNG),
+  // strictly resolve/create that country's dedicated tenant so each country
+  // only sees its own geographic hierarchy.
+  if (countryCode && countryCode !== "GLOBAL") {
+    const [countryTenant] = await db
+      .select({ id: tenants.id, code: tenants.code, name: tenants.name })
+      .from(tenants)
+      .where(eq(tenants.code, countryCode))
+      .limit(1);
+
+    if (countryTenant) {
+      return { tenantId: countryTenant.id, countryCode: countryTenant.code, countryName: countryName || countryTenant.name };
+    }
+
+    const [createdTenant] = await db
+      .insert(tenants)
+      .values({ code: countryCode, name: countryName || countryCode, active: true })
+      .onConflictDoNothing()
+      .returning();
+
+    if (createdTenant) {
+      return { tenantId: createdTenant.id, countryCode: createdTenant.code, countryName: createdTenant.name };
+    }
+  }
+
+  const fallbackTenantId = settingsRow?.tenantId || agencyTenantId || null;
+  if (fallbackTenantId) {
+    const [t] = await db.select().from(tenants).where(eq(tenants.id, fallbackTenantId)).limit(1);
+    return { tenantId: fallbackTenantId, countryCode: t?.code ?? countryCode, countryName: t?.name ?? countryName };
+  }
+
+  // Last-resort fallback: first tenant in database
+  const [firstTenant] = await db.select().from(tenants).limit(1);
+  return {
+    tenantId: firstTenant?.id ?? null,
+    countryCode: firstTenant?.code ?? countryCode,
+    countryName: firstTenant?.name ?? countryName,
+  };
+}
+
 // Returns the curated facility-name allowlist for an agency, or null when no
-// allowlist is defined. PNGICA is restricted to ICSA presence sites only;
-// other agencies have no curated list and therefore see no facilities in the
-// agency-scoped Stock & Inventory location pickers.
+// allowlist is defined. PNGICA is restricted to ICSA presence sites only.
 async function getAgencyFacilityNameAllowlist(agencyId: string | null | undefined): Promise<string[] | null> {
   if (!agencyId) return null;
   const [row] = await db.select({ code: agencies.agencyCode }).from(agencies).where(eq(agencies.id, agencyId)).limit(1);
@@ -18,19 +132,89 @@ async function getAgencyFacilityNameAllowlist(agencyId: string | null | undefine
   return null;
 }
 
+// ─── COUNTRY PRESETS & AUTO-POPULATE ─────────────────────────────────────────
+
+router.get("/v1/locations/country-presets", requireAuth, async (req, res) => {
+  try {
+    const ctx = await resolveActiveTenantContext(req);
+    res.json({
+      success: true,
+      message: "Country presets retrieved",
+      data: {
+        activeTenantId: ctx.tenantId,
+        activeCountryCode: ctx.countryCode,
+        activeCountryName: ctx.countryName,
+        presets: listAvailableCountryPresets(),
+      },
+    });
+  } catch (err) {
+    req.log.error({ err }, "Country presets error");
+    res.status(500).json({ success: false, message: "Internal server error", data: null });
+  }
+});
+
+router.post("/v1/locations/populate-country", requireAuth, async (req, res) => {
+  try {
+    if (!canManageLocations(req.user?.roleName)) {
+      res.status(403).json({ success: false, message: "Administrative privileges required to populate country locations", data: null });
+      return;
+    }
+
+    const ctx = await resolveActiveTenantContext(req);
+    if (!ctx.tenantId) {
+      res.status(400).json({ success: false, message: "No active country/tenant configured", data: null });
+      return;
+    }
+
+    const requestedCode = typeof req.body?.countryCode === "string" && req.body.countryCode.trim()
+      ? req.body.countryCode.trim().toUpperCase()
+      : ctx.countryCode;
+
+    if (!requestedCode) {
+      res.status(400).json({ success: false, message: "No countryCode specified or configured for this organization", data: null });
+      return;
+    }
+
+    const result = await seedCountryLocationsForTenant(ctx.tenantId, requestedCode);
+    if (!result.presetFound) {
+      res.status(404).json({
+        success: false,
+        message: `No built-in preset available for country code '${requestedCode}'. You can add locations manually or upload a CSV.`,
+        data: result,
+      });
+      return;
+    }
+
+    res.json({
+      success: true,
+      message: `Populated ${result.provincesCreated} province(s) and ${result.districtsCreated} district(s) for ${requestedCode}.`,
+      data: result,
+    });
+  } catch (err) {
+    req.log.error({ err }, "Populate country locations error");
+    res.status(500).json({ success: false, message: "Failed to populate country locations", data: null });
+  }
+});
+
 // ─── REGIONS ─────────────────────────────────────────────────────────────────
 
 router.get("/v1/locations/regions", requireAuth, async (req, res) => {
   try {
+    const ctx = await resolveActiveTenantContext(req);
+    if (!ctx.tenantId) {
+      res.json({ success: true, message: "Regions retrieved", data: [] });
+      return;
+    }
+
     const rows = await db
       .select({
-        region:       provinces.region,
-        province_id:  provinces.id,
+        region:        provinces.region,
+        province_id:   provinces.id,
         province_name: provinces.provinceName,
         province_code: provinces.provinceCode,
       })
       .from(provinces)
-      .where(and(eq(provinces.active, true), isNotNull(provinces.region)))
+      .where(and(eq(provinces.tenantId, ctx.tenantId), eq(provinces.active, true), isNotNull(provinces.region)))
       .orderBy(provinces.region, provinces.provinceName);
 
     // Group by region
@@ -41,11 +225,9 @@ router.get("/v1/locations/regions", requireAuth, async (req, res) => {
       regionMap[rName].provinces.push({ id: row.province_id, provinceName: row.province_name, provinceCode: row.province_code });
     }
 
-    const regionOrder = ["Southern", "Highlands", "Momase", "Islands"];
-    const data = regionOrder
-      .filter(r => regionMap[r])
-      .map(r => regionMap[r])
-      .concat(Object.keys(regionMap).filter(r => !regionOrder.includes(r)).map(r => regionMap[r]));
+    const data = Object.keys(regionMap)
+      .sort((a, b) => a.localeCompare(b))
+      .map((r) => regionMap[r]);
 
     res.json({ success: true, message: "Regions retrieved", data });
   } catch (err) {
@@ -59,12 +241,17 @@ router.get("/v1/locations/regions", requireAuth, async (req, res) => {
 router.get("/v1/locations/provinces", requireAuth, async (req, res) => {
   try {
     const user = req.user!;
+    const ctx = await resolveActiveTenantContext(req);
+    if (!ctx.tenantId) {
+      res.json({ success: true, message: "Provinces retrieved", data: [] });
+      return;
+    }
 
-    if (user.scopeLevel === "national") {
+    if (user.scopeLevel === "national" || user.scopeLevel === "agency" || user.agencyId) {
       const rows = await db
         .select()
         .from(provinces)
-        .where(eq(provinces.active, true))
+        .where(and(eq(provinces.tenantId, ctx.tenantId), eq(provinces.active, true)))
         .orderBy(provinces.provinceName);
       res.json({ success: true, message: "Provinces retrieved", data: rows });
       return;
@@ -74,7 +261,7 @@ router.get("/v1/locations/provinces", requireAuth, async (req, res) => {
       const rows = await db
         .select()
         .from(provinces)
-        .where(and(eq(provinces.active, true), eq(provinces.id, user.provinceId)))
+        .where(and(eq(provinces.tenantId, ctx.tenantId), eq(provinces.active, true), eq(provinces.id, user.provinceId)))
         .orderBy(provinces.provinceName);
       res.json({ success: true, message: "Provinces retrieved", data: rows });
       return;
@@ -90,7 +277,7 @@ router.get("/v1/locations/provinces", requireAuth, async (req, res) => {
         const rows = await db
           .select()
           .from(provinces)
-          .where(and(eq(provinces.active, true), eq(provinces.id, district.provinceId)))
+          .where(and(eq(provinces.tenantId, ctx.tenantId), eq(provinces.active, true), eq(provinces.id, district.provinceId)))
           .orderBy(provinces.provinceName);
         res.json({ success: true, message: "Provinces retrieved", data: rows });
         return;
@@ -113,7 +300,7 @@ router.get("/v1/locations/provinces", requireAuth, async (req, res) => {
           const rows = await db
             .select()
             .from(provinces)
-            .where(and(eq(provinces.active, true), eq(provinces.id, district.provinceId)))
+            .where(and(eq(provinces.tenantId, ctx.tenantId), eq(provinces.active, true), eq(provinces.id, district.provinceId)))
             .orderBy(provinces.provinceName);
           res.json({ success: true, message: "Provinces retrieved", data: rows });
           return;
@@ -128,12 +315,74 @@ router.get("/v1/locations/provinces", requireAuth, async (req, res) => {
   }
 });
 
+router.post("/v1/locations/provinces", requireAuth, async (req, res) => {
+  try {
+    if (!canManageLocations(req.user?.roleName)) {
+      res.status(403).json({ success: false, message: "Administrative privileges required to create provinces", data: null });
+      return;
+    }
+    const ctx = await resolveActiveTenantContext(req);
+    if (!ctx.tenantId) {
+      res.status(400).json({ success: false, message: "No active country/tenant configured", data: null });
+      return;
+    }
+
+    const {
+      provinceName, provinceCode, region, capitalCity, population, areaKm2, description, themeAccentColor,
+    } = req.body as {
+      provinceName?: string;
+      provinceCode?: string;
+      region?: string | null;
+      capitalCity?: string | null;
+      population?: number | null;
+      areaKm2?: string | null;
+      description?: string | null;
+      themeAccentColor?: string | null;
+    };
+
+    if (!provinceName?.trim()) {
+      res.status(400).json({ success: false, message: "provinceName is required", data: null });
+      return;
+    }
+
+    const rawCode = (provinceCode?.trim() || provinceName.trim().slice(0, 6)).toUpperCase().replace(/[^A-Z0-9-]/g, "");
+    const prefix = ctx.countryCode ? `${ctx.countryCode}-` : "";
+    const candidateCode = rawCode.startsWith(prefix) ? rawCode : `${prefix}${rawCode}`;
+
+    const [created] = await db
+      .insert(provinces)
+      .values({
+        tenantId: ctx.tenantId,
+        provinceName: provinceName.trim(),
+        provinceCode: candidateCode || `${prefix}PROV-${Math.floor(100 + Math.random() * 899)}`,
+        region: region?.trim() || null,
+        capitalCity: capitalCity?.trim() || null,
+        population: population ?? null,
+        areaKm2: areaKm2 ?? null,
+        description: description?.trim() || null,
+        themeAccentColor: themeAccentColor?.trim() || null,
+        active: true,
+      })
+      .returning();
+
+    res.status(201).json({ success: true, message: "Location created", data: created });
+  } catch (err: unknown) {
+    if ((err as NodeJS.ErrnoException).code === "23505") {
+      res.status(409).json({ success: false, message: "Province/Region code already exists", data: null });
+      return;
+    }
+    req.log.error({ err }, "Create province error");
+    res.status(500).json({ success: false, message: "Internal server error", data: null });
+  }
+});
+
 router.get("/v1/locations/provinces/:id", requireAuth, async (req, res) => {
   try {
     const user = req.user!;
     const provinceId = req.params.id as string;
+    const ctx = await resolveActiveTenantContext(req);
 
-    if (user.scopeLevel !== "national") {
+    if (user.scopeLevel !== "national" && user.scopeLevel !== "agency" && !user.agencyId) {
       const allowedProvinceId = await resolveUserProvinceId(user);
       if (allowedProvinceId === null || allowedProvinceId !== provinceId) {
         res.status(403).json({ success: false, message: "Access denied: outside your geographic scope", data: null });
@@ -144,7 +393,7 @@ router.get("/v1/locations/provinces/:id", requireAuth, async (req, res) => {
     const [row] = await db
       .select()
       .from(provinces)
-      .where(eq(provinces.id, provinceId))
+      .where(ctx.tenantId ? and(eq(provinces.id, provinceId), eq(provinces.tenantId, ctx.tenantId)) : eq(provinces.id, provinceId))
       .limit(1);
     if (!row) {
       res.status(404).json({ success: false, message: "Province not found", data: null });
@@ -160,10 +409,11 @@ router.get("/v1/locations/provinces/:id", requireAuth, async (req, res) => {
 router.patch("/v1/locations/provinces/:id", requireAuth, async (req, res) => {
   try {
     const user = req.user!;
-    if (user.roleName !== "Super Admin") {
-      res.status(403).json({ success: false, message: "Only Super Admin can update provinces", data: null });
+    if (!canManageLocations(user.roleName)) {
+      res.status(403).json({ success: false, message: "Administrative privileges required to update provinces", data: null });
       return;
     }
+    const ctx = await resolveActiveTenantContext(req);
     const provinceId = String(req.params.id);
     const {
       flagUrl, themeAccentColor, flagColors, provinceName,
@@ -180,9 +430,13 @@ router.patch("/v1/locations/provinces/:id", requireAuth, async (req, res) => {
       description?: string | null;
     };
 
-    const existing = await db.select().from(provinces).where(eq(provinces.id, provinceId)).limit(1);
+    const existing = await db
+      .select()
+      .from(provinces)
+      .where(ctx.tenantId ? and(eq(provinces.id, provinceId), eq(provinces.tenantId, ctx.tenantId)) : eq(provinces.id, provinceId))
+      .limit(1);
     if (existing.length === 0) {
-      res.status(404).json({ success: false, message: "Province not found", data: null });
+      res.status(404).json({ success: false, message: "Province not found in active country", data: null });
       return;
     }
 
@@ -218,14 +472,78 @@ router.patch("/v1/locations/provinces/:id", requireAuth, async (req, res) => {
   }
 });
 
+router.delete("/v1/locations/provinces/:id", requireAuth, async (req, res) => {
+  try {
+    if (!canManageLocations(req.user?.roleName)) {
+      res.status(403).json({ success: false, message: "Administrative privileges required to delete provinces", data: null });
+      return;
+    }
+    const ctx = await resolveActiveTenantContext(req);
+    const provinceId = String(req.params.id);
+
+    const [existing] = await db
+      .select()
+      .from(provinces)
+      .where(ctx.tenantId ? and(eq(provinces.id, provinceId), eq(provinces.tenantId, ctx.tenantId)) : eq(provinces.id, provinceId))
+      .limit(1);
+
+    if (!existing) {
+      res.status(404).json({ success: false, message: "Location not found in active country", data: null });
+      return;
+    }
+
+    const linkedAssets = await db.select({ id: assets.id }).from(assets).where(eq(assets.provinceId, provinceId)).limit(1);
+    if (linkedAssets.length > 0) {
+      res.status(409).json({
+        success: false,
+        message: "Cannot delete location: it has assets linked to it. Reassign those assets first.",
+        data: null,
+      });
+      return;
+    }
+
+    const childDistricts = await db.select({ id: districts.id }).from(districts).where(eq(districts.provinceId, provinceId));
+    if (childDistricts.length > 0) {
+      res.status(409).json({
+        success: false,
+        message: `Cannot delete location: it still has ${childDistricts.length} child district(s)/department(s). Delete them first.`,
+        data: null,
+      });
+      return;
+    }
+
+    await db.update(userScope).set({ provinceId: null }).where(eq(userScope.provinceId, provinceId));
+    await db.delete(provinces).where(eq(provinces.id, provinceId));
+
+    res.json({ success: true, message: "Location deleted", data: null });
+  } catch (err) {
+    req.log.error({ err }, "Delete province error");
+    res.status(500).json({ success: false, message: "Internal server error", data: null });
+  }
+});
+
 // ─── DISTRICTS ───────────────────────────────────────────────────────────────
 
 router.get("/v1/locations/provinces/:id/districts", requireAuth, async (req, res) => {
   try {
     const user = req.user!;
     const provinceId = req.params.id as string;
+    const ctx = await resolveActiveTenantContext(req);
 
-    if (user.scopeLevel !== "national") {
+    // Strictly verify the requested province belongs to the active country/tenant
+    if (ctx.tenantId) {
+      const [provCheck] = await db
+        .select({ id: provinces.id })
+        .from(provinces)
+        .where(and(eq(provinces.id, provinceId), eq(provinces.tenantId, ctx.tenantId)))
+        .limit(1);
+      if (!provCheck) {
+        res.status(403).json({ success: false, message: "Access denied: location outside active country scope", data: null });
+        return;
+      }
+    }
+
+    if (user.scopeLevel !== "national" && user.scopeLevel !== "agency" && !user.agencyId) {
       const allowedProvinceId = await resolveUserProvinceId(user);
       if (allowedProvinceId === null || allowedProvinceId !== provinceId) {
         res.status(403).json({ success: false, message: "Access denied: outside your geographic scope", data: null });
@@ -353,10 +671,11 @@ router.get("/v1/locations/districts/:id", requireAuth, async (req, res) => {
 router.post("/v1/locations/districts", requireAuth, async (req, res) => {
   try {
     const user = req.user!;
-    if (user.roleName !== "Super Admin") {
-      res.status(403).json({ success: false, message: "Only Super Admin can create districts", data: null });
+    if (!canManageLocations(user.roleName)) {
+      res.status(403).json({ success: false, message: "Administrative privileges required to create districts", data: null });
       return;
     }
+    const ctx = await resolveActiveTenantContext(req);
     const { provinceId, districtName, districtCode, population, areaKm2, description } = req.body as {
       provinceId: string;
       districtName: string;
@@ -371,9 +690,13 @@ router.post("/v1/locations/districts", requireAuth, async (req, res) => {
       return;
     }
 
-    const [provRow] = await db.select().from(provinces).where(eq(provinces.id, provinceId)).limit(1);
+    const [provRow] = await db
+      .select()
+      .from(provinces)
+      .where(ctx.tenantId ? and(eq(provinces.id, provinceId), eq(provinces.tenantId, ctx.tenantId)) : eq(provinces.id, provinceId))
+      .limit(1);
     if (!provRow) {
-      res.status(404).json({ success: false, message: "Province not found", data: null });
+      res.status(404).json({ success: false, message: "Province not found in active country", data: null });
       return;
     }
 
@@ -403,10 +726,11 @@ router.post("/v1/locations/districts", requireAuth, async (req, res) => {
 router.patch("/v1/locations/districts/:id", requireAuth, async (req, res) => {
   try {
     const user = req.user!;
-    if (user.roleName !== "Super Admin") {
-      res.status(403).json({ success: false, message: "Only Super Admin can update districts", data: null });
+    if (!canManageLocations(user.roleName)) {
+      res.status(403).json({ success: false, message: "Administrative privileges required to update districts", data: null });
       return;
     }
+    const ctx = await resolveActiveTenantContext(req);
     const districtId = String(req.params.id);
     const { districtName, districtCode, population, areaKm2, description, active } = req.body as {
       districtName?: string;
@@ -417,9 +741,14 @@ router.patch("/v1/locations/districts/:id", requireAuth, async (req, res) => {
       active?: boolean;
     };
 
-    const existing = await db.select().from(districts).where(eq(districts.id, districtId)).limit(1);
+    const existing = await db
+      .select({ id: districts.id })
+      .from(districts)
+      .innerJoin(provinces, eq(districts.provinceId, provinces.id))
+      .where(ctx.tenantId ? and(eq(districts.id, districtId), eq(provinces.tenantId, ctx.tenantId)) : eq(districts.id, districtId))
+      .limit(1);
     if (existing.length === 0) {
-      res.status(404).json({ success: false, message: "District not found", data: null });
+      res.status(404).json({ success: false, message: "District not found in active country", data: null });
       return;
     }
 
@@ -454,15 +783,21 @@ router.patch("/v1/locations/districts/:id", requireAuth, async (req, res) => {
 router.delete("/v1/locations/districts/:id", requireAuth, async (req, res) => {
   try {
     const user = req.user!;
-    if (user.roleName !== "Super Admin") {
-      res.status(403).json({ success: false, message: "Only Super Admin can delete districts", data: null });
+    if (!canManageLocations(user.roleName)) {
+      res.status(403).json({ success: false, message: "Administrative privileges required to delete districts", data: null });
       return;
     }
+    const ctx = await resolveActiveTenantContext(req);
     const districtId = String(req.params.id);
 
-    const existing = await db.select().from(districts).where(eq(districts.id, districtId)).limit(1);
+    const existing = await db
+      .select({ id: districts.id })
+      .from(districts)
+      .innerJoin(provinces, eq(districts.provinceId, provinces.id))
+      .where(ctx.tenantId ? and(eq(districts.id, districtId), eq(provinces.tenantId, ctx.tenantId)) : eq(districts.id, districtId))
+      .limit(1);
     if (existing.length === 0) {
-      res.status(404).json({ success: false, message: "District not found", data: null });
+      res.status(404).json({ success: false, message: "District not found in active country", data: null });
       return;
     }
 
@@ -493,24 +828,25 @@ router.delete("/v1/locations/districts/:id", requireAuth, async (req, res) => {
 router.get("/v1/locations/facilities", requireAuth, async (req, res) => {
   try {
     const user = req.user!;
-    const conditions = [];
+    const ctx = await resolveActiveTenantContext(req);
+    if (!ctx.tenantId) {
+      res.json({ success: true, message: "Facilities retrieved", data: [] });
+      return;
+    }
+
+    const conditions = [eq(provinces.tenantId, ctx.tenantId)];
     if (user.scopeLevel !== "national") {
-      // Agency-scoped users with a curated presence allowlist (currently only
-      // PNGICA / ICSA) are restricted to that allowlist. Other agencies fall
-      // through to the existing geographic / facility scoping below so they
-      // continue to see whatever they did prior to this change.
       const presenceNames =
         user.scopeLevel === "agency" || user.agencyId
           ? await getAgencyFacilityNameAllowlist(user.agencyId)
           : null;
       if (presenceNames !== null) {
-        // Agency has a curated presence allowlist (currently only PNGICA).
         conditions.push(inArray(facilities.facilityName, presenceNames));
       } else if (user.facilityId) {
         conditions.push(eq(facilities.id, user.facilityId));
       } else if (user.districtId) {
         conditions.push(eq(facilities.districtId, user.districtId));
-      } else {
+      } else if (user.scopeLevel !== "agency" && !user.agencyId) {
         const allowedProvinceId = await resolveUserProvinceId(user);
         if (allowedProvinceId) {
           conditions.push(eq(districts.provinceId, allowedProvinceId));
@@ -530,8 +866,9 @@ router.get("/v1/locations/facilities", requireAuth, async (req, res) => {
         provinceId: districts.provinceId,
       })
       .from(facilities)
-      .leftJoin(districts, eq(facilities.districtId, districts.id))
-      .where(conditions.length ? and(...conditions) : undefined)
+      .innerJoin(districts, eq(facilities.districtId, districts.id))
+      .innerJoin(provinces, eq(districts.provinceId, provinces.id))
+      .where(and(...conditions))
       .orderBy(facilities.facilityName);
     res.json({ success: true, message: "Facilities retrieved", data: rows });
   } catch (err) {
@@ -660,10 +997,11 @@ router.get("/v1/locations/facilities/:id", requireAuth, async (req, res) => {
 router.post("/v1/locations/facilities", requireAuth, async (req, res) => {
   try {
     const user = req.user!;
-    if (user.roleName !== "Super Admin") {
-      res.status(403).json({ success: false, message: "Only Super Admin can create facilities", data: null });
+    if (!canManageLocations(user.roleName)) {
+      res.status(403).json({ success: false, message: "Administrative privileges required to create facilities", data: null });
       return;
     }
+    const ctx = await resolveActiveTenantContext(req);
     const {
       districtId, facilityName, facilityType, address,
       description, contactPhone, contactEmail, capacity,
@@ -686,9 +1024,14 @@ router.post("/v1/locations/facilities", requireAuth, async (req, res) => {
       return;
     }
 
-    const [districtRow] = await db.select().from(districts).where(eq(districts.id, districtId)).limit(1);
+    const [districtRow] = await db
+      .select({ id: districts.id })
+      .from(districts)
+      .innerJoin(provinces, eq(districts.provinceId, provinces.id))
+      .where(ctx.tenantId ? and(eq(districts.id, districtId), eq(provinces.tenantId, ctx.tenantId)) : eq(districts.id, districtId))
+      .limit(1);
     if (!districtRow) {
-      res.status(404).json({ success: false, message: "District not found", data: null });
+      res.status(404).json({ success: false, message: "District not found in active country", data: null });
       return;
     }
 
@@ -718,10 +1061,11 @@ router.post("/v1/locations/facilities", requireAuth, async (req, res) => {
 router.patch("/v1/locations/facilities/:id", requireAuth, async (req, res) => {
   try {
     const user = req.user!;
-    if (user.roleName !== "Super Admin") {
-      res.status(403).json({ success: false, message: "Only Super Admin can update facilities", data: null });
+    if (!canManageLocations(user.roleName)) {
+      res.status(403).json({ success: false, message: "Administrative privileges required to update facilities", data: null });
       return;
     }
+    const ctx = await resolveActiveTenantContext(req);
     const facilityId = String(req.params.id);
     const {
       facilityName, facilityType, address, description,
@@ -739,9 +1083,15 @@ router.patch("/v1/locations/facilities/:id", requireAuth, async (req, res) => {
       active?: boolean;
     };
 
-    const existing = await db.select().from(facilities).where(eq(facilities.id, facilityId)).limit(1);
+    const existing = await db
+      .select({ id: facilities.id })
+      .from(facilities)
+      .innerJoin(districts, eq(facilities.districtId, districts.id))
+      .innerJoin(provinces, eq(districts.provinceId, provinces.id))
+      .where(ctx.tenantId ? and(eq(facilities.id, facilityId), eq(provinces.tenantId, ctx.tenantId)) : eq(facilities.id, facilityId))
+      .limit(1);
     if (existing.length === 0) {
-      res.status(404).json({ success: false, message: "Facility not found", data: null });
+      res.status(404).json({ success: false, message: "Facility not found in active country", data: null });
       return;
     }
 
@@ -776,21 +1126,29 @@ router.patch("/v1/locations/facilities/:id", requireAuth, async (req, res) => {
 router.delete("/v1/locations/facilities/:id", requireAuth, async (req, res) => {
   try {
     const user = req.user!;
-    if (user.roleName !== "Super Admin") {
-      res.status(403).json({ success: false, message: "Only Super Admin can delete facilities", data: null });
+    if (!canManageLocations(user.roleName)) {
+      res.status(403).json({ success: false, message: "Administrative privileges required to delete facilities", data: null });
       return;
     }
+    const ctx = await resolveActiveTenantContext(req);
     const facilityId = String(req.params.id);
 
-    const existing = await db.select().from(facilities).where(eq(facilities.id, facilityId)).limit(1);
+    const existing = await db
+      .select({ id: facilities.id })
+      .from(facilities)
+      .innerJoin(districts, eq(facilities.districtId, districts.id))
+      .innerJoin(provinces, eq(districts.provinceId, provinces.id))
+      .where(ctx.tenantId ? and(eq(facilities.id, facilityId), eq(provinces.tenantId, ctx.tenantId)) : eq(facilities.id, facilityId))
+      .limit(1);
     if (existing.length === 0) {
-      res.status(404).json({ success: false, message: "Facility not found", data: null });
+      res.status(404).json({ success: false, message: "Facility not found in active country", data: null });
       return;
     }
 
     await db.update(assets).set({ facilityId: null }).where(eq(assets.facilityId, facilityId));
     await db.update(assetTransfers).set({ fromFacilityId: null }).where(eq(assetTransfers.fromFacilityId, facilityId));
     await db.update(assetTransfers).set({ toFacilityId: null }).where(eq(assetTransfers.toFacilityId, facilityId));
+    await db.update(userScope).set({ facilityId: null }).where(eq(userScope.facilityId, facilityId));
 
     await db.delete(facilities).where(eq(facilities.id, facilityId));
     res.json({ success: true, message: "Facility deleted", data: null });
@@ -835,8 +1193,14 @@ async function resolveUserProvinceId(user: { provinceId: string | null; district
 
 router.post("/v1/locations/facilities/bulk", requireAuth, async (req, res) => {
   const user = req.user!;
-  if (user.roleName !== "Super Admin" && user.roleName !== "National Admin" && user.roleName !== "Province Director") {
+  if (!canManageLocations(user.roleName)) {
     res.status(403).json({ success: false, message: "Administrative privileges required to import facilities", data: null });
+    return;
+  }
+
+  const ctx = await resolveActiveTenantContext(req);
+  if (!ctx.tenantId) {
+    res.status(400).json({ success: false, message: "No active country/tenant configured", data: null });
     return;
   }
 
@@ -846,12 +1210,15 @@ router.post("/v1/locations/facilities/bulk", requireAuth, async (req, res) => {
     return;
   }
 
-  // Pre-load all provinces and districts
-  const allProvs = await db.select().from(provinces);
+  // Strictly pre-load ONLY the active country/tenant's provinces and districts (zero cross-country leak)
+  const allProvs = await db.select().from(provinces).where(eq(provinces.tenantId, ctx.tenantId));
   const provByName = new Map(allProvs.map(p => [p.provinceName.trim().toLowerCase(), p]));
   const provByCode = new Map(allProvs.map(p => [p.provinceCode.trim().toUpperCase(), p]));
 
-  const allDists = await db.select().from(districts);
+  const provIds = allProvs.map((p) => p.id);
+  const allDists = provIds.length > 0
+    ? await db.select().from(districts).where(inArray(districts.provinceId, provIds))
+    : [];
   const distByName = new Map(allDists.map(d => [d.districtName.trim().toLowerCase(), d]));
 
   let createdCount = 0;
@@ -969,6 +1336,143 @@ router.post("/v1/locations/facilities/bulk", requireAuth, async (req, res) => {
       total: items.length,
       created: createdCount,
       updated: updatedCount,
+      failed: errors.length,
+      errors,
+    },
+  });
+});
+
+// Bulk upload Regions + Provinces + Districts (+ optional Facilities) strictly scoped to active country/tenant
+router.post("/v1/locations/hierarchy/bulk", requireAuth, async (req, res) => {
+  if (!canManageLocations(req.user?.roleName)) {
+    res.status(403).json({ success: false, message: "Administrative privileges required to import geographic hierarchy", data: null });
+    return;
+  }
+
+  const ctx = await resolveActiveTenantContext(req);
+  if (!ctx.tenantId) {
+    res.status(400).json({ success: false, message: "No active country/tenant configured", data: null });
+    return;
+  }
+
+  const items = req.body?.items;
+  if (!Array.isArray(items) || items.length === 0) {
+    res.status(400).json({ success: false, message: "items must be a non-empty array", data: null });
+    return;
+  }
+
+  const existingProvs = await db.select().from(provinces).where(eq(provinces.tenantId, ctx.tenantId));
+  const provByName = new Map(existingProvs.map((p) => [p.provinceName.trim().toLowerCase(), p]));
+  const provByCode = new Map(existingProvs.map((p) => [p.provinceCode.trim().toUpperCase(), p]));
+
+  const provIds = existingProvs.map((p) => p.id);
+  const existingDists = provIds.length > 0
+    ? await db.select().from(districts).where(inArray(districts.provinceId, provIds))
+    : [];
+  const distByKey = new Map(existingDists.map((d) => [`${d.provinceId}:${d.districtName.trim().toLowerCase()}`, d]));
+
+  let provincesCreated = 0;
+  let districtsCreated = 0;
+  let facilitiesCreated = 0;
+  const errors: { row: number; error: string }[] = [];
+  const prefix = ctx.countryCode ? `${ctx.countryCode}-` : "";
+
+  for (let i = 0; i < items.length; i++) {
+    const raw = items[i] ?? {};
+    const rowNum = i + 1;
+    const region = String(raw.region || raw.region_name || "").trim() || null;
+    const provName = String(raw.province_name || raw.province || raw.level1 || raw.state || raw.county || "").trim();
+    const provCodeInput = String(raw.province_code || raw.code || "").trim();
+    const capitalCity = String(raw.capital_city || raw.capital || "").trim() || null;
+    const distName = String(raw.district_name || raw.district || raw.level2 || raw.sub_county || "").trim();
+    const distCodeInput = String(raw.district_code || "").trim();
+    const facName = String(raw.facility_name || raw.facility || raw.level3 || "").trim();
+    const facType = String(raw.facility_type || "").trim() || "Office / Facility";
+
+    if (!provName) {
+      errors.push({ row: rowNum, error: "province_name (Level 1) is required" });
+      continue;
+    }
+
+    try {
+      let prov = provByName.get(provName.toLowerCase());
+      if (!prov && provCodeInput) {
+        prov = provByCode.get(provCodeInput.toUpperCase()) || provByCode.get(`${prefix}${provCodeInput.toUpperCase()}`);
+      }
+
+      if (!prov) {
+        const cleanCodeBase = (provCodeInput || provName.slice(0, 6)).toUpperCase().replace(/[^A-Z0-9-]/g, "");
+        let candidateCode = cleanCodeBase.startsWith(prefix) ? cleanCodeBase : `${prefix}${cleanCodeBase}`;
+        const [clash] = await db.select({ id: provinces.id }).from(provinces).where(eq(provinces.provinceCode, candidateCode)).limit(1);
+        if (clash) candidateCode = `${candidateCode}-${Math.floor(100 + Math.random() * 899)}`;
+
+        const [createdProv] = await db
+          .insert(provinces)
+          .values({
+            tenantId: ctx.tenantId,
+            provinceName: provName,
+            provinceCode: candidateCode,
+            region,
+            capitalCity,
+            active: true,
+          })
+          .returning();
+        prov = createdProv;
+        provincesCreated++;
+        provByName.set(provName.toLowerCase(), createdProv);
+        provByCode.set(createdProv.provinceCode.toUpperCase(), createdProv);
+      }
+
+      let dist = distName ? distByKey.get(`${prov.id}:${distName.toLowerCase()}`) : undefined;
+      if (distName && !dist) {
+        const cleanDistBase = (distCodeInput || distName.slice(0, 5)).toUpperCase().replace(/[^A-Z0-9-]/g, "");
+        let candidateDistCode = `${prov.provinceCode}-${cleanDistBase}`;
+        const [dClash] = await db.select({ id: districts.id }).from(districts).where(eq(districts.districtCode, candidateDistCode)).limit(1);
+        if (dClash) candidateDistCode = `${candidateDistCode}-${Math.floor(100 + Math.random() * 899)}`;
+
+        const [createdDist] = await db
+          .insert(districts)
+          .values({
+            provinceId: prov.id,
+            districtName: distName,
+            districtCode: candidateDistCode,
+            active: true,
+          })
+          .returning();
+        dist = createdDist;
+        districtsCreated++;
+        distByKey.set(`${prov.id}:${distName.toLowerCase()}`, createdDist);
+      }
+
+      if (facName && dist) {
+        const [existingFac] = await db
+          .select({ id: facilities.id })
+          .from(facilities)
+          .where(and(eq(facilities.districtId, dist.id), eq(facilities.facilityName, facName)))
+          .limit(1);
+        if (!existingFac) {
+          await db.insert(facilities).values({
+            districtId: dist.id,
+            facilityName: facName,
+            facilityType: facType,
+            active: true,
+          });
+          facilitiesCreated++;
+        }
+      }
+    } catch (rowErr: unknown) {
+      errors.push({ row: rowNum, error: rowErr instanceof Error ? rowErr.message : "Failed to import row" });
+    }
+  }
+
+  res.json({
+    success: true,
+    message: `Hierarchy import complete: ${provincesCreated} province(s), ${districtsCreated} district(s), ${facilitiesCreated} facility/facilities added${errors.length ? ` (${errors.length} error(s))` : ""}.`,
+    data: {
+      total: items.length,
+      provincesCreated,
+      districtsCreated,
+      facilitiesCreated,
       failed: errors.length,
       errors,
     },

@@ -18,10 +18,14 @@ import purchaseRequestsRouter from "./purchase-requests";
 import systemRouter from "./system";
 import organizationRouter from "./organization";
 import onboardingRouter from "./onboarding";
+import licenseRouter from "./license";
+import { enforceLicenseMiddleware } from "../lib/licensing";
 
 const router: IRouter = Router();
 
+router.use(enforceLicenseMiddleware);
 router.use(healthRouter);
+router.use(licenseRouter);
 router.use(publicRouter);
 router.use(authRouter);
 router.use(locationsRouter);
